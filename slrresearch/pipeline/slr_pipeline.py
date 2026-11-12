@@ -1,0 +1,1072 @@
+"""Orchestrateur SLR : relie les acquis TD01 → TD07 sans les modifier.
+
+Chaque étape consomme l'artefact validé de la précédente. Les fonctions de ce
+module sont des *adaptateurs* : elles appellent le code fourni (generate/repair
+TD02, ReAct TD03, screening TD04, RAG TD05, RAG agentique TD06, Plan-and-Execute
+TD07) et comblent les « trous » de handoff que le sujet laissait au projet
+personnel (SearchState → SearchArtifact, décisions → ScreeningArtifact,
+PDF → manifeste, preuves vérifiées → EvidenceItem).
+
+Rien n'est codé en dur : tout est injecté via ``SLRComponents``.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from io import BytesIO
+from pathlib import Path
+from typing import Callable
+
+import httpx
+from pydantic import BaseModel, Field, field_validator
+
+from slrresearch.rag.agentic_rag import controlled_decider, run_adaptive_retrieval
+from slrresearch.rag.agentic_rag_models import AdaptiveRAGState, EvidenceFacet, RetrievalAction
+from slrresearch.rag.agentic_rag_runtime import build_retrieval_tools
+from slrresearch.screening.artifacts import PaperRecord as ArtifactPaper
+from slrresearch.screening.artifacts import SearchArtifact, SearchMetadata
+from slrresearch.search.contracts import SearchState
+from slrresearch.protocol.handoff import EXPECTED_TOOLS, ResearchQuestionArtifact, SearchPlanArtifact
+from slrresearch.screening.llm_screening_agent import ComparisonResult, LLMScreeningDecision, compare_decisions, screen_with_llm
+from slrresearch.documents.pdf_loader import extract_pdf_pages
+from slrresearch.synthesis.plan_and_execute import (
+    STRATEGY_RQ_ORDER,
+    build_llm_planner,
+    compare_planning_strategies,
+    run_classic,
+    run_with_replanning,
+)
+from slrresearch.synthesis.planning_models import EvidenceItem, ExecutionResult, PlanCandidate, PlanStep
+from slrresearch.search.policies import ScriptedPolicy, extract_json_object
+from slrresearch.rag.rag_artifacts import (
+    DocumentManifest,
+    DocumentRecord,
+    ScreeningArtifact,
+    ScreeningRecord,
+    SourceDocument,
+    load_rag_handoff,
+)
+from slrresearch.rag.rag_pipeline import build_context, chunk_pages, verify_evidence
+from slrresearch.search.react_agent import run_react_agent
+from slrresearch.screening.screening_agent import ScreeningAgent, ScreeningDecision
+from slrresearch.protocol.search_plan import SEARCH_CONCEPTS, build_few_shot_prompt, build_queries, run_controlled_workflow
+from slrresearch.synthesis.td07_runtime import build_report_markdown
+
+
+class HumanReviewRequired(RuntimeError):
+    """Le workflow contrôlé s'abstient : un humain doit intervenir."""
+
+
+# ---------------------------------------------------------------------------
+# TD01 + TD02 : sujet → questions de recherche validées → plan de recherche
+# ---------------------------------------------------------------------------
+
+# Le TD02 produit les clés scholar/ieee/acm ; le TD03 attend openalex/crossref/
+# semantic_scholar (handoff.EXPECTED_TOOLS). Ce mapping explicite répare cet écart.
+ENGINE_MAP = {"scholar": "openalex", "ieee": "crossref", "acm": "semantic_scholar"}
+
+
+MAX_TERM_WORDS = 4
+
+
+def _short_terms(terms: list[str]) -> list[str]:
+    """Termes courts et uniques : une phrase longue ne matche rien dans les API."""
+    seen, out = set(), []
+    for term in terms:
+        term = " ".join(str(term).split()[:MAX_TERM_WORDS]).strip(" \"'")
+        if term and term.lower() not in seen:
+            seen.add(term.lower())
+            out.append(term)
+    return out
+
+
+METRIC_WORDS = {"precision", "recall", "accuracy", "efficiency", "speed", "time", "cost", "factor", "factors",
+                "strategy", "strategies", "performance", "effectiveness", "processing"}
+
+
+def _drop_metrics(terms: list[str]) -> list[str]:
+    """Les RQ parlent de précision / temps / efficacité : ce sont des résultats, pas des concepts de recherche."""
+    kept = [t for t in terms if not (set(t.lower().split()) & METRIC_WORDS)]
+    return kept or terms
+
+
+class SearchConcepts(BaseModel):
+    """Concepts de recherche spécifiques au sujet (termes anglais, courts)."""
+
+    task: list[str] = Field(min_length=1, max_length=4)
+    technology: list[str] = Field(min_length=1, max_length=4)
+
+    @field_validator("task", "technology", mode="after")
+    @classmethod
+    def _shorten(cls, value):
+        value = _drop_metrics(_short_terms(value))
+        if not value:
+            raise ValueError("Au moins un terme non vide")
+        return value
+
+
+def questions_stage(model, topic: str):
+    """Few-shot (TD02) → validation regex+Pydantic → un seul repair → sinon humain."""
+    text = str(model.invoke(build_few_shot_prompt(topic)).content).strip()
+    outcome = run_controlled_workflow(model, text)
+    if outcome.status == "human_required":
+        raise HumanReviewRequired(f"Questions de recherche invalides : {outcome.error}")
+    return outcome
+
+
+def derive_concepts(model, topic: str, questions) -> dict[str, list[str]]:
+    """Le TD02 fixe SEARCH_CONCEPTS pour un seul sujet ; on les dérive du sujet."""
+    prompt = (
+        "Pour une revue systématique, donne les termes de recherche ANGLAIS "
+        "(2 à 3 synonymes par liste) décrivant la tâche étudiée et la technologie.\n"
+        "Chaque terme fait 1 à 3 MOTS maximum (ex. 'abstract screening', 'LLM'), "
+        "jamais une phrase, et n'est pas le sujet recopié tel quel.\n"
+        "IMPORTANT : dérive les termes du SUJET uniquement. 'task' = l'activité étudiée "
+        "(ex. 'title and abstract screening', 'study selection'), 'technology' = l'outil "
+        "(ex. 'large language model', 'LLM', 'GPT'). N'y mets JAMAIS de mesure ou de résultat "
+        "(précision, efficacité, temps, vitesse, stratégie) et ne répète pas 'LLM' dans 'task'.\n"
+        f"Sujet : {topic}\n"
+        + "\n".join(f"{q.identifier}. {q.question}" for q in questions)
+    )
+    try:
+        result = model.with_structured_output(SearchConcepts).invoke(prompt)
+        concepts = SearchConcepts.model_validate(result)
+    except Exception as exc:  # ex. Groq 400 tool_use_failed : le modèle répond en texte au lieu d'appeler l'outil
+        print(f"[concepts] sortie structurée refusée ({type(exc).__name__}) : repli sur du JSON simple", file=sys.stderr)
+        raw = model.invoke(
+            prompt + '\nRéponds UNIQUEMENT par un objet JSON : {"task": ["..."], "technology": ["..."]}'
+        )
+        concepts = SearchConcepts.model_validate(extract_json_object(str(raw.content)))
+    return {"task": concepts.task, "technology": concepts.technology}
+
+
+def build_boolean_query(concepts: dict[str, list[str]]) -> str:
+    """Même règle que TD02/TODO 5 : AND entre concepts, OR entre couples."""
+    tasks, techs = concepts.get("task", []), concepts.get("technology", [])
+    if not tasks or not techs:
+        raise ValueError("Il faut au moins une tâche et une technologie")
+    return " OR ".join(f'("{t}" AND "{x}")' for t in tasks for x in techs)
+
+
+def build_grouped_query(concepts: dict[str, list[str]]) -> str:
+    """OpenAlex : (tâche1 OR tâche2) AND (techno1 OR techno2).
+
+    Plus strict que le produit croisé du TD02 : chaque article doit contenir une tâche ET une
+    technologie, ce qui évite les clauses génériques (« summary review ») qui remontent du bruit.
+    """
+    tasks, techs = concepts.get("task", []), concepts.get("technology", [])
+    if not tasks or not techs:
+        raise ValueError("Il faut au moins une tâche et une technologie")
+    group = lambda terms: "(" + " OR ".join(f'"{t}"' for t in terms) + ")"
+    return f"{group(tasks)} AND {group(techs)}"
+
+
+def build_plain_query(concepts: dict[str, list[str]], topic: str = "") -> str:
+    """Crossref / Semantic Scholar ignorent AND/OR et font une recherche floue.
+
+    Le sujet lui-même est la meilleure requête (« title screen LLM » ramenait des écrans de
+    télévision et des « Title Page »). À défaut de sujet : 1er terme de chaque concept.
+    """
+    if topic.strip():
+        return topic.strip()
+    tasks, techs = concepts.get("task", []), concepts.get("technology", [])
+    if not tasks or not techs:
+        raise ValueError("Il faut au moins une tâche et une technologie")
+    return f"{tasks[0]} {techs[0]}"
+
+
+def search_plan_stage(topic: str, questions, concepts: dict | None = None) -> SearchPlanArtifact:
+    if concepts is None or concepts == SEARCH_CONCEPTS:
+        legacy = build_queries(questions)  # code du TD02, inchangé
+        queries = {ENGINE_MAP[engine]: query for engine, query in legacy.items()}
+    else:
+        if not questions:
+            raise ValueError("Au moins une RQ validée est nécessaire")
+        concepts = {k: _short_terms(v) for k, v in concepts.items()}
+        boolean, plain = build_grouped_query(concepts), build_plain_query(concepts, topic)
+        queries = {engine: (boolean if engine == "openalex" else plain) for engine in EXPECTED_TOOLS}
+    return SearchPlanArtifact(
+        origin="slr_pipeline",
+        produced_by="TD02",
+        topic=topic,
+        questions=[
+            ResearchQuestionArtifact(identifier=q.identifier, question=q.question)
+            for q in questions
+        ],
+        queries=queries,
+    )
+
+
+# ---------------------------------------------------------------------------
+# TD03 : recherche (ReAct contrôlé) → artefact bibliographique
+# ---------------------------------------------------------------------------
+
+
+def sequential_policy(queries: dict[str, str], limit: int = 10) -> ScriptedPolicy:
+    """Politique reproductible : chaque outil une fois, puis finish."""
+    decisions = [
+        {"action": "search", "tool": tool, "query": query, "limit": limit}
+        for tool, query in queries.items()
+    ]
+    return ScriptedPolicy([*decisions, {"action": "finish"}])
+
+
+NOISE_TITLE = re.compile(
+    r"^supplemental (information|material)|^supplementary (information|material|file)"
+    r"|^title page\b|^(front|back) matter\b|^table of contents\b|^cover\b|^editorial board\b",
+    re.I,
+)
+
+
+def clean_title(title: str) -> str:
+    """Crossref renvoie parfois '&lt;title&gt;…&lt;/title&gt;' : on décode puis on retire les balises."""
+    return " ".join(re.sub(r"<[^>]+>", " ", html.unescape(title or "")).split())
+
+
+def dedupe_papers(papers: list) -> list:
+    """Déduplication inter-sources (DOI puis titre normalisé) + retrait des annexes sans résumé.
+
+    Le TD03 ne dédoublonne que par identifiant : le même article remonté par OpenAlex (W…) et
+    Crossref (DOI) ou sous deux versions (preprint / éditeur) est compté deux fois.
+    """
+    def norm_title(t: str) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+
+    def norm_doi(d: str) -> str:
+        return re.sub(r"^https?://(dx\.)?doi\.org/", "", (d or "").lower()).strip()
+
+    best: dict[str, object] = {}
+    for paper in papers:
+        paper = paper.model_copy(update={"title": clean_title(paper.title)})
+        if NOISE_TITLE.match(paper.title) and not paper.abstract:
+            continue
+        key = norm_doi(paper.doi) or norm_title(paper.title)
+        for existing_key, existing in list(best.items()):
+            if norm_title(existing.title) == norm_title(paper.title) and norm_title(paper.title):
+                key = existing_key
+                break
+        current = best.get(key)
+        if current is None or (not current.abstract and paper.abstract):
+            best[key] = paper
+    return list(best.values())
+
+
+def search_stage(plan: SearchPlanArtifact, registry, decide, max_steps: int = 6, target_papers: int = 50) -> SearchState:
+    return run_react_agent(
+        objective=f"Trouver des articles pour la revue : {plan.topic}",
+        queries=plan.queries,
+        registry=registry,
+        decide=decide,
+        max_steps=max_steps,
+        target_papers=target_papers,
+    )
+
+
+def state_to_artifact(
+    state: SearchState,
+    topic: str,
+    *,
+    pedagogical_fixture: bool = False,
+    created_at: str | None = None,
+) -> SearchArtifact:
+    """Handoff TD03 → TD04 automatique (amélioration demandée par le sujet).
+
+    Propriétés garanties : origin == "TD03", requêtes et sources tentées
+    conservées, unique_results == len(papers), erreurs d'API (ex. 429) tracées.
+    """
+    if not state.finished:
+        raise ValueError("Le SearchState doit être terminé avant l'export")
+    if not state.papers:
+        raise ValueError("Aucun article collecté : rien à transmettre au screening")
+    attempted = [a.tool for a in state.actions_executed if a.action == "search" and a.tool]
+    failures = [
+        f"{o.tool or 'inconnu'}: {o.status}" + (f" ({o.error})" if o.error else "")
+        for o in state.observations
+        if o.status not in {"success", "empty"}
+    ]
+    note = "Erreurs de collecte : " + "; ".join(failures) if failures else ""
+    return SearchArtifact(
+        schema_version="1.0",
+        origin="TD03",
+        topic=topic,
+        created_at=created_at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        pedagogical_fixture=pedagogical_fixture,
+        note=note,
+        search=SearchMetadata(
+            queries=state.queries,
+            sources_attempted=attempted,
+            stop_reason=state.stop_reason or "unknown",
+            raw_results=sum(o.count for o in state.observations),
+            unique_results=len(state.papers),
+        ),
+        papers=[ArtifactPaper(**paper.model_dump()) for paper in state.papers],
+    )
+
+
+# ---------------------------------------------------------------------------
+# TD04 : screening A (règles) + B (LLM) + C (comparaison) + arbitrage humain
+# ---------------------------------------------------------------------------
+
+# arbitre(paper, A, B|None, comparaison|None) -> ("include"|"exclude", justification) | None
+Arbiter = Callable[..., "tuple[str, str] | None"]
+
+
+def pending_arbiter(paper, deterministic, llm, comparison):
+    """Par défaut : aucune décision inventée, le cas reste en attente d'un humain."""
+    return None
+
+
+class ScriptedArbiter:
+    """Rejoue des décisions humaines déjà prises (id → (décision, justification))."""
+
+    def __init__(self, decisions: dict[str, tuple[str, str]]):
+        self.decisions = decisions
+
+    def __call__(self, paper, deterministic, llm, comparison):
+        return self.decisions.get(paper.id)
+
+
+def console_arbiter(paper, deterministic, llm, comparison):  # pragma: no cover - interactif
+    print(f"\n--- Arbitrage humain : {paper.id} ---\nTitre : {paper.title}\nRésumé : {paper.abstract or '(absent)'}")
+    print(f"A (règles) : {deterministic.decision} {deterministic.reasons}")
+    if llm is not None:
+        print(f"B (LLM)    : {llm.decision} {llm.reasons}")
+    aliases = {"i": "include", "include": "include", "e": "exclude", "exclude": "exclude", "s": "skip", "skip": "skip"}
+    try:
+        while True:  # une faute de frappe ne doit jamais valoir « skip » en silence
+            choice = aliases.get(input("Décision [include(i)/exclude(e)/skip(s)] : ").strip().lower())
+            if choice:
+                break
+            print("  Réponse non reconnue : tape i, e ou s.")
+        if choice == "skip":
+            return None
+        while True:
+            reason = input("Justification (obligatoire) : ").strip()
+            if reason:
+                return (choice, reason)
+            print("  Une justification est obligatoire.")
+    except EOFError:
+        return None
+
+
+@dataclass
+class ScreeningOutcome:
+    records: list[ScreeningRecord]
+    pending: list[dict]
+    stats: dict
+
+
+def screening_stage(
+    papers: list[ArtifactPaper],
+    topic: str,
+    include_terms: set[str],
+    exclude_terms: set[str],
+    *,
+    llm_model=None,
+    arbiter: Arbiter = pending_arbiter,
+    human_threshold: float = 0.80,
+) -> ScreeningOutcome:
+    deterministic = {
+        d.paper_id: d
+        for d in ScreeningAgent().run(papers, include_terms, exclude_terms, human_threshold)["decisions"]
+    }
+    records: list[ScreeningRecord] = []
+    pending: list[dict] = []
+    agree = disagree = llm_errors = 0
+    for paper in papers:
+        a = deterministic[paper.id]
+        b: LLMScreeningDecision | None = None
+        comparison: ComparisonResult | None = None
+        if llm_model is not None:
+            try:
+                b = screen_with_llm(llm_model, paper, topic, include_terms, exclude_terms)
+                comparison = compare_decisions(a, b)
+                agree += comparison.agreement
+                disagree += not comparison.agreement
+            except Exception:  # appel réseau/LLM : l'échec devient un cas humain, pas un arrêt
+                llm_errors += 1
+        if comparison is not None:
+            needs_human = comparison.needs_human_review
+        else:  # pas de B, ou B en erreur : on ne décide jamais automatiquement sur A seul si B était attendu
+            needs_human = a.needs_human_review or llm_model is not None
+        if not needs_human:
+            records.append(ScreeningRecord(paper_id=paper.id, final_decision=a.decision, decided_by="automatic", reason="; ".join(a.reasons)))
+            continue
+        verdict = arbiter(paper, a, b, comparison)
+        if verdict is None:
+            pending.append(
+                {
+                    "paper_id": paper.id,
+                    "title": paper.title,
+                    "deterministic": a.decision,
+                    "llm": b.decision if b else None,
+                    "reason": comparison.escalation_reason if comparison else "; ".join(a.reasons),
+                }
+            )
+        else:
+            records.append(ScreeningRecord(paper_id=paper.id, final_decision=verdict[0], decided_by="human", reason=verdict[1]))
+    stats = {
+        "screened": len(papers),
+        "automatic": sum(r.decided_by == "automatic" for r in records),
+        "human": sum(r.decided_by == "human" for r in records),
+        "pending": len(pending),
+        "included": sum(r.final_decision == "include" for r in records),
+        "excluded": sum(r.final_decision == "exclude" for r in records),
+        "ab_agreement": agree,
+        "ab_disagreement": disagree,
+        "llm_errors": llm_errors,
+        "llm_used": llm_model is not None,
+    }
+    return ScreeningOutcome(records, pending, stats)
+
+
+# ---------------------------------------------------------------------------
+# Préparation documentaire : papiers retenus → textes intégraux
+# ---------------------------------------------------------------------------
+
+Fetcher = Callable[[ArtifactPaper], "list[str] | None"]
+
+
+PDF_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; SLRResearchAI/1.0; academic research)",
+    "Accept": "application/pdf,text/html;q=0.9,*/*;q=0.8",
+}
+PDF_META = re.compile(r'<meta[^>]+name=["\']citation_pdf_url["\'][^>]+content=["\']([^"\']+)', re.I)
+
+
+def _try_pdf(client: httpx.Client, url: str) -> list[str] | None:
+    """Télécharge `url` ; suit <meta citation_pdf_url> si c'est une page HTML ; None si pas un PDF."""
+    response = client.get(url)
+    response.raise_for_status()
+    if not response.content.startswith(b"%PDF"):
+        match = PDF_META.search(response.text[:200_000])
+        if not match:
+            return None
+        response = client.get(str(httpx.URL(url).join(match.group(1))))
+        response.raise_for_status()
+        if not response.content.startswith(b"%PDF"):
+            return None
+    return extract_pdf_pages(BytesIO(response.content))
+
+
+def open_access_pdf_urls(client: httpx.Client, doi: str) -> list[str]:
+    """Copies PDF en accès ouvert d'un DOI (preprint, arXiv, dépôt…) via OpenAlex.
+
+    Beaucoup d'éditeurs (MDPI, Wiley, BMJ) répondent 403 aux scripts ; le même article a souvent
+    une version ouverte ailleurs. Aucun contournement : on n'utilise que les emplacements OA déclarés.
+    """
+    doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", doi or "").strip()
+    if not doi:
+        return []
+    response = client.get(f"https://api.openalex.org/works/doi:{doi}", params={"select": "locations,best_oa_location"})
+    if response.status_code != 200:
+        return []
+    data = response.json()
+    candidates = [data.get("best_oa_location") or {}, *(data.get("locations") or [])]
+    urls = [loc.get("pdf_url") for loc in candidates if loc.get("is_oa", True) and loc.get("pdf_url")]
+    return list(dict.fromkeys(urls))
+
+
+def http_pdf_fetcher(paper: ArtifactPaper) -> list[str] | None:
+    """PDF en accès ouvert → pages (pdf_loader du TD05).
+
+    Ordre : URL du record, puis copies OA du DOI. Un User-Agent est envoyé ; une page HTML est
+    suivie via <meta citation_pdf_url>. Lève la dernière erreur HTTP si tout a échoué.
+    """
+    if not paper.url and not paper.doi:
+        return None
+    last_error: Exception | None = None
+    tried: set[str] = set()
+    with httpx.Client(follow_redirects=True, timeout=30, headers=PDF_HEADERS) as client:
+        def attempt(url: str):
+            nonlocal last_error
+            if url in tried:
+                return None
+            tried.add(url)
+            try:
+                return _try_pdf(client, url)
+            except (httpx.HTTPError, ValueError) as exc:
+                last_error = exc
+                print(f"[documents] {paper.id}: {type(exc).__name__} sur {url}", file=sys.stderr)
+                return None
+
+        if paper.open_access and paper.url:
+            pages = attempt(paper.url)
+            if pages:
+                return pages
+        try:
+            alternatives = open_access_pdf_urls(client, paper.doi)
+        except (httpx.HTTPError, ValueError):
+            alternatives = []
+        for url in alternatives:
+            pages = attempt(url)
+            if pages:
+                return pages
+    if last_error is not None:
+        raise last_error
+    return None
+
+
+def documents_stage(included: list[ArtifactPaper], fetcher: Fetcher, *, fixture: bool = False):
+    records: list[DocumentRecord] = []
+    pages: dict[str, list[str]] = {}
+    for paper in included:
+        key = f"doc_{paper.id}"
+        try:
+            got = fetcher(paper)
+            failed = False
+        except (httpx.HTTPError, ValueError, OSError) as exc:
+            print(f"[documents] {paper.id}: échec {type(exc).__name__}: {exc}", file=sys.stderr)
+            got, failed = None, True
+        if got:
+            pages[key] = got
+            status = "downloaded"
+        else:
+            status = "unavailable" if failed or paper.open_access else "manual_required"
+        records.append(
+            DocumentRecord(
+                paper_id=paper.id,
+                status=status,
+                source_url=paper.url,
+                extracted_pages_key=key if got else None,
+            )
+        )
+    manifest = DocumentManifest(
+        schema_version="1.0",
+        origin="DOCUMENT_PREPARATION",
+        source_artifact="screening_decisions.json",
+        pedagogical_fixture=fixture,
+        documents=records,
+    )
+    return manifest, pages
+
+
+# ---------------------------------------------------------------------------
+# TD05 + TD06 : RAG agentique par (RQ, document) → preuves vérifiées
+# ---------------------------------------------------------------------------
+
+FacetProvider = Callable[[str, str], "list[EvidenceFacet]"]
+
+
+class EvidenceFacetList(BaseModel):
+    facets: list[EvidenceFacet] = Field(min_length=1, max_length=4)
+
+
+def default_facet_provider(rq_id: str, question: str) -> list[EvidenceFacet]:
+    """Deux facettes génériques d'extraction SLR, en anglais (corpus anglophone).
+
+    Ce sont des critères de couverture *génériques* : ils ne disent rien de la
+    pertinence scientifique. En mode live, le LLM propose des facettes propres à la RQ.
+    """
+    prefix = rq_id.lower()
+    return [
+        EvidenceFacet(
+            id=f"{prefix}_results",
+            label="Résultats rapportés",
+            keywords=["recall", "precision", "sensitivity", "accuracy", "f1", "%"],
+            query_hint="reported recall precision accuracy results",
+        ),
+        EvidenceFacet(
+            id=f"{prefix}_practice",
+            label="Méthodes, contrôle humain ou limites",
+            keywords=["human", "oversight", "limitation", "validation", "prompt", "strategy", "cost", "bias"],
+            query_hint="human oversight limitations prompting strategies cost",
+        ),
+    ]
+
+
+def build_llm_facet_provider(model) -> FacetProvider:
+    structured = model.with_structured_output(EvidenceFacetList)
+
+    def provide(rq_id: str, question: str) -> list[EvidenceFacet]:
+        prompt = (
+            "Pour extraire des preuves d'articles scientifiques ANGLAIS, propose 2 à 4 "
+            "facettes à couvrir pour répondre à la question. Chaque facette : id snake_case "
+            f"préfixé par '{rq_id.lower()}_', label, mots-clés anglais, requête conseillée en anglais.\n"
+            f"Question : {question}"
+        )
+        try:
+            return EvidenceFacetList.model_validate(structured.invoke(prompt)).facets
+        except ValueError:
+            return default_facet_provider(rq_id, question)
+
+    return provide
+
+
+def hybrid_decider(llm_decider: Callable[[AdaptiveRAGState], RetrievalAction]):
+    """Le programme lance la 1re recherche lexicale ; le LLM décide ensuite (TD06)."""
+
+    def decide(state: AdaptiveRAGState) -> RetrievalAction:
+        if state.iteration == 0:
+            return controlled_decider(state)
+        try:
+            return llm_decider(state)
+        except ValueError:
+            return controlled_decider(state)
+
+    return decide
+
+
+@dataclass
+class EvidenceOutcome:
+    items: list[EvidenceItem]
+    rejected: list[dict]
+    traces: list[dict]
+    facets_by_rq: dict[str, list[EvidenceFacet]]
+
+
+CONTEXT_BLOCK = re.compile(r"\[PAPER (?P<paper>[^\]]+)\] \[CHUNK (?P<chunk>[^\]]+)\] \[PAGE (?P<page>\d+)\]\n", re.S)
+
+
+def grounded_extractor(extractor):
+    """Corrige la PROVENANCE d'une preuve proposée par le LLM, jamais son contenu.
+
+    Un petit modèle recopie mal `chunk_id` / `page` (« Chunk inconnu dans le contexte » rejetait
+    15 preuves sur 15). On retrouve donc le chunk qui contient réellement la citation et on
+    réécrit paper_id / chunk_id / page depuis le contexte. Si la citation n'apparaît dans AUCUN
+    chunk du contexte, la proposition est laissée telle quelle et la vérification la rejette.
+    """
+
+    def norm(text: str) -> str:
+        return " ".join(text.split()).casefold()
+
+    def extract(question: str, context: str):
+        proposal = extractor(question, context)
+        quote = norm(proposal.supporting_quote)
+        if not quote:
+            return proposal
+        marks = list(CONTEXT_BLOCK.finditer(context))
+        for i, mark in enumerate(marks):
+            end = marks[i + 1].start() if i + 1 < len(marks) else len(context)
+            if quote in norm(context[mark.end():end]):
+                return proposal.model_copy(
+                    update={"paper_id": mark["paper"], "chunk_id": mark["chunk"], "page": int(mark["page"])}
+                )
+        return proposal
+
+    return extract
+
+
+def evidence_stage(
+    documents: list[SourceDocument],
+    questions,
+    *,
+    embeddings,
+    extractor,
+    facet_provider: FacetProvider = default_facet_provider,
+    decider=controlled_decider,
+    paper_urls: dict[str, str] | None = None,
+    k: int = 2,
+    max_iterations: int = 2,
+    memory_limit: int = 4,
+) -> EvidenceOutcome:
+    tools = build_retrieval_tools(embeddings)
+    items: list[EvidenceItem] = []
+    rejected: list[dict] = []
+    traces: list[dict] = []
+    facets_by_rq: dict[str, list[EvidenceFacet]] = {}
+    total = len(list(questions)) * len(documents)
+    done = 0
+    for rq in questions:
+        facets = facet_provider(rq.identifier, rq.question)
+        facets_by_rq[rq.identifier] = facets
+        for doc in documents:
+            done += 1
+            print(f"[preuves] {done}/{total} : {rq.identifier} × {doc.paper_id}", file=sys.stderr, flush=True)
+            chunks = chunk_pages(doc.paper_id, doc.pages)
+            if not chunks:
+                continue
+            state = run_adaptive_retrieval(
+                rq.question, facets, chunks, tools, decider, k=k,
+                max_iterations=max_iterations, memory_limit=memory_limit,
+            )
+            traces.append(
+                {
+                    "rq_id": rq.identifier,
+                    "paper_id": doc.paper_id,
+                    "status": state.status,
+                    "retrieval_calls": state.retrieval_calls,
+                    "covered_facets": state.covered_facets,
+                    "missing_facets": state.missing_facets,
+                }
+            )
+            if not state.selected_chunks:
+                continue
+            proposal = extractor(rq.question, build_context(state.selected_chunks))
+            verified = verify_evidence(proposal, state.selected_chunks)
+            if verified.status != "verified":
+                rejected.append(
+                    {"rq_id": rq.identifier, "paper_id": doc.paper_id, "status": verified.status, "reason": verified.verification_reason}
+                )
+                continue
+            items.append(
+                EvidenceItem(
+                    id=f"E{len(items) + 1}",
+                    rq_id=rq.identifier,
+                    paper_id=doc.paper_id,
+                    research_question=rq.question,
+                    paper_title=doc.title,
+                    finding=verified.answer,
+                    text=verified.supporting_quote,
+                    source_url=(paper_urls or {}).get(doc.paper_id, ""),
+                    facets=state.covered_facets,
+                    page=verified.page,
+                )
+            )
+    return EvidenceOutcome(items, rejected, traces, facets_by_rq)
+
+
+# ---------------------------------------------------------------------------
+# TD07 : Plan-and-Execute → note de synthèse
+# ---------------------------------------------------------------------------
+
+
+def make_rule_based_planner(facets_by_rq: dict[str, list[EvidenceFacet]]):
+    """Planner déterministe générique (remplace controlled_planner, lié à E1..E8)."""
+
+    def planner(strategy: str, objective: str, evidence: list[EvidenceItem]) -> PlanCandidate:
+        rqs = sorted({item.rq_id for item in evidence})
+        preferred = [rq for rq in STRATEGY_RQ_ORDER[strategy] if rq in rqs]
+        order = preferred + [rq for rq in rqs if rq not in preferred]
+        steps: list[PlanStep] = []
+        for index, rq in enumerate(order):
+            items = [item for item in evidence if item.rq_id == rq]
+            wanted = [f.id for f in facets_by_rq.get(rq, [])] or sorted({f for item in items for f in item.facets})
+            if strategy == "tot":
+                depends = [] if index < 2 else [steps[0].id, steps[1].id]
+            else:
+                depends = [steps[-1].id] if steps else []
+            steps.append(
+                PlanStep(
+                    id=f"S{index + 1}",
+                    rq_id=rq,
+                    objective=f"Synthétiser les preuves vérifiées pour {rq}.",
+                    evidence_ids=[item.id for item in items],
+                    required_facets=wanted or ["any"],
+                    depends_on=depends,
+                )
+            )
+        return PlanCandidate(
+            strategy=strategy,
+            objective=objective,
+            steps=steps,
+            reasoning_summary=[f"Ordre {strategy} : {' → '.join(order)}"],
+            explored_alternatives=["organisation par RQ", "par étude", "par risque"] if strategy == "tot" else [],
+            llm_calls=0,
+        )
+
+    return planner
+
+
+def limitation_replanner(plan: PlanCandidate, failed_step: PlanStep, available_facets: set[str]) -> PlanCandidate:
+    """Replanning générique : on n'invente aucune preuve, on explicite la limite."""
+    revised = []
+    for step in plan.steps:
+        if step.id != failed_step.id:
+            revised.append(step)
+            continue
+        supported = [facet for facet in step.required_facets if facet in available_facets]
+        revised.append(
+            step.model_copy(
+                update={
+                    "objective": f"Synthétiser ce que les preuves étayent pour {step.rq_id} et signaler explicitement les aspects non couverts.",
+                    "required_facets": supported or step.required_facets[:1],
+                    "mode": "limitation",
+                }
+            )
+        )
+    return plan.model_copy(update={"steps": revised})
+
+
+@dataclass
+class SynthesisOutcome:
+    comparisons: list[dict]
+    chosen_strategy: str
+    classic: ExecutionResult
+    adaptive: ExecutionResult
+
+
+def synthesis_stage(evidence, planner, replanner, objective: str, max_revisions: int | None = None) -> SynthesisOutcome:
+    required = {item.rq_id for item in evidence}
+    comparisons = compare_planning_strategies(planner, objective, evidence, required)
+    valid = [c for c in comparisons if c["metrics"].valid]
+    if not valid:
+        raise ValueError("Aucun plan valide : " + "; ".join(e for c in comparisons for e in c["metrics"].errors))
+    best = max(valid, key=lambda c: (c["metrics"].rq_coverage, c["metrics"].consistency, c["metrics"].section_coverage))
+    plan = best["plan"]
+    # une étape peut être révisée une fois : budget = (échec + reprise) par étape + marge
+    max_revisions = len(plan.steps) if max_revisions is None else max_revisions
+    budget = 2 * len(plan.steps) + 2
+    classic = run_classic(plan, evidence, required, max_retries=1, max_actions=budget)
+    adaptive = run_with_replanning(plan, evidence, required, replanner, max_revisions=max_revisions, max_actions=budget)
+    return SynthesisOutcome(comparisons, best["strategy"], classic, adaptive)
+
+
+# ---------------------------------------------------------------------------
+# Orchestration
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SLRComponents:
+    """Tout ce qui dépend du monde extérieur (LLM, réseau, humain) est injecté ici."""
+
+    model: object  # LLM de questions/planification ; with_structured_output requis en live
+    registry: object
+    decide_factory: Callable[[dict], Callable]
+    embeddings: object
+    extractor: Callable
+    fetcher: Fetcher
+    arbiter: Arbiter = pending_arbiter
+    screening_model: object | None = None
+    facet_provider: FacetProvider = default_facet_provider
+    decider: Callable = controlled_decider
+    concepts: dict | None = None
+    use_llm_planner: bool = False
+    derive_concepts: bool = False  # live : termes de recherche dérivés du sujet (sinon ceux du TD02)
+    mode: str = "offline"
+    fixture: bool = False
+
+
+@dataclass
+class SLRConfig:
+    topic: str
+    workdir: Path
+    include_terms: set[str] = field(default_factory=lambda: {"slr", "screening", "systematic review"})
+    exclude_terms: set[str] = field(default_factory=lambda: {"medicine", "clinical trial"})
+    max_search_steps: int = 9
+    objective: str = "Produire une note de synthèse couvrant chaque question de recherche."
+
+
+@dataclass
+class SLRResult:
+    status: str  # completed | halted
+    halted_at: str | None
+    flow: dict
+    stages: list[dict]
+    report_path: Path
+    report: str
+    questions: list = field(default_factory=list)
+    included_ids: list[str] = field(default_factory=list)
+    evidence: list[EvidenceItem] = field(default_factory=list)
+
+
+def _write_json(path: Path, payload) -> None:
+    text = payload.model_dump_json(indent=2) if isinstance(payload, BaseModel) else json.dumps(payload, ensure_ascii=False, indent=2)
+    path.write_text(text, encoding="utf-8")
+
+
+def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
+    artifacts = config.workdir / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    stages: list[dict] = []
+    ctx: dict = {"topic": config.topic, "mode": components.mode}
+    flow: dict = {}
+
+    def log(name: str, status: str, **detail):
+        stages.append({"stage": name, "status": status, **detail})
+
+    def finish(halted_at: str | None, synthesis=None, evidence=None) -> SLRResult:
+        ctx["halted_at"] = halted_at
+        report = build_slr_report(ctx, flow, stages, synthesis, evidence or [])
+        report_path = config.workdir / "slr_report.md"
+        report_path.write_text(report, encoding="utf-8")
+        _write_json(artifacts / "slr_run.json", {"topic": config.topic, "mode": components.mode, "halted_at": halted_at, "flow": flow, "stages": stages})
+        return SLRResult(
+            status="halted" if halted_at else "completed",
+            halted_at=halted_at, flow=flow, stages=stages, report_path=report_path, report=report,
+            questions=ctx.get("questions", []), included_ids=ctx.get("included_ids", []), evidence=evidence or [],
+        )
+
+    # TD01 + TD02
+    try:
+        outcome = questions_stage(components.model, config.topic)
+    except HumanReviewRequired as exc:
+        log("TD01-02 questions", "human_required", error=str(exc))
+        return finish("TD01-02 questions")
+    ctx["questions"] = outcome.questions
+    ctx["question_status"] = outcome.status
+    log("TD01-02 questions", outcome.status, repair_attempts=outcome.repair_attempts)
+    concepts = components.concepts
+    if concepts is None and components.derive_concepts:
+        concepts = derive_concepts(components.model, config.topic, outcome.questions)
+    plan = search_plan_stage(config.topic, outcome.questions, concepts)
+    _write_json(artifacts / "search_plan.json", plan)
+    ctx["plan"] = plan
+
+    # TD03
+    state = search_stage(plan, components.registry, components.decide_factory(plan.queries), config.max_search_steps)
+    ctx["errors"] = state.errors
+    if not state.papers:
+        log("TD03 recherche", "no_results", stop_reason=state.stop_reason, errors=state.errors)
+        return finish("TD03 recherche")
+    state.papers = dedupe_papers(state.papers)
+    search_artifact = state_to_artifact(state, config.topic, pedagogical_fixture=components.fixture)
+    _write_json(artifacts / "search_results.json", search_artifact)
+    ctx["search"] = search_artifact
+    flow.update(identified=search_artifact.search.raw_results, after_dedup=len(search_artifact.papers))
+    log("TD03 recherche", state.stop_reason or "done", raw=flow["identified"], unique=flow["after_dedup"], errors=state.errors)
+
+    # TD04
+    screening = screening_stage(
+        search_artifact.papers, config.topic, config.include_terms, config.exclude_terms,
+        llm_model=components.screening_model, arbiter=components.arbiter,
+    )
+    _write_json(
+        artifacts / "screening_decisions.json",
+        ScreeningArtifact(schema_version="1.0", origin="TD04", source_artifact="search_results.json", decisions=screening.records),
+    )
+    _write_json(artifacts / "human_review_queue.json", screening.pending)
+    ctx["screening"] = screening
+    included = [r.paper_id for r in screening.records if r.final_decision == "include"]
+    ctx["included_ids"] = included
+    flow.update(screened=len(search_artifact.papers), excluded=screening.stats["excluded"], pending_human=screening.stats["pending"], included=len(included))
+    log("TD04 screening", "done", **screening.stats)
+    if not included:
+        return finish("TD04 screening")
+
+    # Préparation documentaire (texte intégral)
+    by_id = {p.id: p for p in search_artifact.papers}
+    manifest, pages = documents_stage([by_id[i] for i in included], components.fetcher, fixture=components.fixture)
+    _write_json(artifacts / "document_manifest.json", manifest)
+    _write_json(artifacts / "extracted_pages.json", pages)
+    documents, lineage = load_rag_handoff(artifacts)  # code du TD05 : joint les 3 artefacts
+    ctx["manifest"] = manifest
+    ctx["lineage"] = lineage
+    flow.update(fulltext_retrieved=len(documents), fulltext_unavailable=len(included) - len(documents))
+    log("Documents", "done", retrieved=len(documents), unavailable=flow["fulltext_unavailable"])
+    if not documents:
+        return finish("Documents")
+
+    # TD05 + TD06
+    evid = evidence_stage(
+        documents, outcome.questions, embeddings=components.embeddings, extractor=components.extractor,
+        facet_provider=components.facet_provider, decider=components.decider,
+        paper_urls={p.id: p.url for p in search_artifact.papers},
+    )
+    _write_json(artifacts / "slr_evidence.json", {"required_rqs": sorted({e.rq_id for e in evid.items}), "evidence": [e.model_dump() for e in evid.items], "rejected": evid.rejected, "traces": evid.traces})
+    ctx["evidence_outcome"] = evid
+    flow.update(evidence_verified=len(evid.items), evidence_rejected=len(evid.rejected), rqs_with_evidence=len({e.rq_id for e in evid.items}))
+    log("TD05-06 preuves", "done", verified=len(evid.items), rejected=len(evid.rejected))
+    if not evid.items:
+        return finish("TD05-06 preuves")
+
+    # TD07
+    covered_rqs = {e.rq_id for e in evid.items}
+    if components.use_llm_planner and {"RQ1", "RQ2", "RQ3"} <= covered_rqs:
+        planner = build_llm_planner(components.model)
+    else:
+        planner = make_rule_based_planner(evid.facets_by_rq)
+    synthesis = synthesis_stage(evid.items, planner, limitation_replanner, config.objective)
+    log("TD07 plan-and-execute", synthesis.adaptive.status, strategy=synthesis.chosen_strategy,
+        classic=synthesis.classic.status, revisions=synthesis.adaptive.revisions)
+    return finish(None, synthesis, evid.items)
+
+
+# ---------------------------------------------------------------------------
+# Rapport final
+# ---------------------------------------------------------------------------
+
+
+def _demote(markdown: str, levels: int = 1) -> str:
+    return "\n".join(("#" * levels + line) if line.startswith("#") else line for line in markdown.splitlines())
+
+
+def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evidence: list[EvidenceItem]) -> str:
+    lines = [f"# Revue systématique assistée : {ctx['topic']}", ""]
+    mode = ctx["mode"]
+    lines += [
+        f"> Mode d'exécution : **{mode}**. "
+        + ("Les étapes LLM/réseau ont été remplacées par des composants déterministes rejouant les artefacts du cours : ce rapport démontre la chaîne, pas des résultats scientifiques." if mode == "offline" else "Étapes exécutées avec les fournisseurs configurés dans .env."),
+        "",
+    ]
+    if ctx.get("halted_at"):
+        lines += [f"> ⚠️ **Pipeline interrompu à l'étape : {ctx['halted_at']}.** Les sections suivantes sont absentes ou partielles.", ""]
+
+    lines += ["## 1. Questions de recherche (TD01–TD02)", ""]
+    for q in ctx.get("questions", []):
+        lines.append(f"- **{q.identifier}** — {q.question}")
+    if ctx.get("question_status"):
+        lines += ["", f"Statut du contrôle de forme : `{ctx['question_status']}`."]
+
+    plan = ctx.get("plan")
+    if plan:
+        lines += ["", "## 2. Stratégie de recherche (TD03)", ""]
+        if len(set(plan.queries.values())) == 1:
+            lines.append(f"- {', '.join(f'`{e}`' for e in plan.queries)} (même requête) : `{next(iter(plan.queries.values()))}`")
+        else:
+            for engine, query in plan.queries.items():
+                lines.append(f"- `{engine}` : `{query}`")
+        search = ctx.get("search")
+        if search:
+            lines += ["", f"Sources interrogées : {', '.join(search.search.sources_attempted)} ; arrêt : `{search.search.stop_reason}`."]
+            if search.note:
+                lines.append(f"{search.note}")
+        elif ctx.get("errors"):
+            lines += ["", "Aucun article collecté. Erreurs : " + "; ".join(ctx["errors"])]
+
+    if "identified" in flow:
+        lines += ["", "## 3. Sélection des études (TD04)", "", "| Étape | Nombre |", "|---|---:|"]
+        rows = [
+            ("Enregistrements identifiés (avant déduplication)", flow.get("identified")),
+            ("Après déduplication", flow.get("after_dedup")),
+            ("Criblés sur titre/résumé", flow.get("screened")),
+            ("Exclus", flow.get("excluded")),
+            ("En attente d'arbitrage humain (non inclus)", flow.get("pending_human")),
+            ("Retenus pour texte intégral", flow.get("included")),
+            ("Textes intégraux obtenus", flow.get("fulltext_retrieved")),
+            ("Textes intégraux indisponibles", flow.get("fulltext_unavailable")),
+            ("Preuves vérifiées", flow.get("evidence_verified")),
+            ("Preuves rejetées par la vérification", flow.get("evidence_rejected")),
+        ]
+        lines += [f"| {label} | {value} |" for label, value in rows if value is not None]
+        screening = ctx.get("screening")
+        if screening:
+            s = screening.stats
+            lines += ["", f"Décisions automatiques : {s['automatic']} ; humaines : {s['human']} ; en attente : {s['pending']}."]
+            if s["llm_used"]:
+                lines.append(f"Accords A/B : {s['ab_agreement']} ; désaccords : {s['ab_disagreement']} ; erreurs LLM : {s['llm_errors']}.")
+            else:
+                lines.append("Le screening LLM (B) n'a pas été exécuté : seules les règles (A) et l'humain ont décidé.")
+            if screening.pending:
+                lines += ["", "Cas en attente (voir `artifacts/human_review_queue.json`) : " + ", ".join(p["paper_id"] for p in screening.pending) + "."]
+
+    if evidence:
+        lines += ["", "## 4. Extraction des preuves (TD05–TD06)", "", "| Preuve | RQ | Étude | Page | Facettes couvertes |", "|---|---|---|---:|---|"]
+        for item in evidence:
+            lines.append(f"| {item.id} | {item.rq_id} | {item.paper_title} (`{item.paper_id}`) | {item.page} | {', '.join(item.facets) or '—'} |")
+        outcome = ctx.get("evidence_outcome")
+        if outcome and outcome.rejected:
+            lines += ["", f"{len(outcome.rejected)} proposition(s) rejetée(s) ou à revoir (citation non ancrée dans le passage)."]
+
+    if synthesis:
+        metrics = {(c["metrics"].rq_coverage, c["metrics"].consistency, c["metrics"].section_coverage) for c in synthesis.comparisons if c["metrics"].valid}
+        why = "métriques identiques entre stratégies valides : la première est retenue" if len(metrics) == 1 else "meilleur triplet couverture des RQ / cohérence / complétude"
+        lines += ["", "## 5. Synthèse (TD07)", "", f"Stratégie de planification retenue : `{synthesis.chosen_strategy}` ({why}).", ""]
+        lines += [
+            f"- Exécution classique (plan fixe + 1 retry) : `{synthesis.classic.status}`",
+            f"- Exécution avec replanning : `{synthesis.adaptive.status}` ({synthesis.adaptive.revisions} révision(s))",
+        ]
+        step_rq = {step.id: step.rq_id for step in synthesis.adaptive.plan.steps}
+        gaps = [(step_rq.get(e.step_id, e.step_id), e.missing_facets) for e in synthesis.adaptive.trace if e.decision == "replan"]
+        if gaps:
+            lines += ["", "Aspects attendus mais non retrouvés dans les preuves (signalés comme limites, jamais inventés) :"]
+            lines += [f"- {rq} : {', '.join(missing)}" for rq, missing in gaps]
+        lines += ["", _demote(build_report_markdown(synthesis.adaptive, evidence), 2)]
+
+    lines += [
+        "", "## 6. Limites", "",
+        "- Recherche limitée à trois sources et à une requête booléenne unique ; aucune recherche exhaustive ni protocole préenregistré.",
+        "- Screening par un seul agent déterministe, un LLM optionnel et un arbitre humain : pas de double évaluation indépendante.",
+        "- Aucune évaluation du risque de biais ; synthèse narrative extractive, sans méta-analyse.",
+        "- Les preuves sont des passages vérifiés dans le texte intégral ; les études sans texte accessible sont signalées mais non exploitées.",
+        "- Ce document est un livrable pédagogique traçable, **pas** une SLR publiable.",
+        "", "## 7. Traçabilité", "",
+        "Artefacts produits dans `artifacts/` : `search_plan.json`, `search_results.json`, `screening_decisions.json`, `human_review_queue.json`, `document_manifest.json`, `extracted_pages.json`, `slr_evidence.json`, `slr_run.json`.",
+    ]
+    return "\n".join(lines) + "\n"

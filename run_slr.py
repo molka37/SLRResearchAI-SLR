@@ -1,0 +1,62 @@
+"""Point d'entrée : produit une SLR en enchaînant TD01 → TD07.
+
+    python run_slr.py --offline                      # rejoue les artefacts du cours
+    python run_slr.py --live --topic "Mon sujet"     # LLM + API + PDF réels (.env)
+"""
+
+import argparse
+import shutil
+from pathlib import Path
+
+from slrresearch.pipeline.slr_components import build_live_components, build_offline_components
+from slrresearch.pipeline.slr_pipeline import SLRConfig, run_slr
+
+ROOT = Path(__file__).parent
+DEFAULT_TOPIC = "Utilisation des LLM pour assister le screening des SLR"
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--offline", action="store_true", help="composants déterministes, aucun LLM ni réseau")
+    mode.add_argument("--live", action="store_true", help="LLM/API/PDF réels selon .env")
+    parser.add_argument("--topic", default=DEFAULT_TOPIC)
+    parser.add_argument("--workdir", type=Path, default=ROOT / "runs" / "latest")
+    parser.add_argument("--include-terms", nargs="*", default=None, help="critères d'inclusion du screening A")
+    parser.add_argument("--exclude-terms", nargs="*", default=None, help="critères d'exclusion du screening A")
+    parser.add_argument("--interactive", action="store_true", help="live : arbitrage humain dans le terminal")
+    parser.add_argument("--no-llm-screening", action="store_true", help="live : désactive le screening B (LLM)")
+    parser.add_argument("--course-queries", action="store_true", help="live : garde les termes de recherche du TD02 (sujet du cours) au lieu de les dériver du sujet")
+    parser.add_argument("--no-llm-planner", action="store_true", help="live : planner déterministe")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    if args.offline:
+        components = build_offline_components(ROOT / "data" / "course_artifacts")
+    else:
+        components = build_live_components(
+            interactive=args.interactive,
+            llm_screening=not args.no_llm_screening,
+            llm_planner=not args.no_llm_planner,
+            derive_concepts=not args.course_queries,
+        )
+    kwargs = {}
+    if args.include_terms is not None:
+        kwargs["include_terms"] = set(args.include_terms)
+    if args.exclude_terms is not None:
+        kwargs["exclude_terms"] = set(args.exclude_terms)
+    if args.workdir.exists():
+        shutil.rmtree(args.workdir)
+    result = run_slr(SLRConfig(topic=args.topic, workdir=args.workdir, **kwargs), components)
+
+    print(f"Statut : {result.status}" + (f" (arrêt : {result.halted_at})" if result.halted_at else ""))
+    for stage in result.stages:
+        print(f" - {stage['stage']}: {stage['status']}")
+    print(f"Flux : {result.flow}")
+    print(f"Rapport : {result.report_path}")
+
+
+if __name__ == "__main__":
+    main()

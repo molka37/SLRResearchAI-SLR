@@ -1,0 +1,9 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.DS_Store
+runs/
+data/course_artifacts/agentic_rag_result.json
+data/course_artifacts/agentic_result_*.json

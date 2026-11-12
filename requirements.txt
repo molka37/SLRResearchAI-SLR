@@ -1,0 +1,7 @@
+pydantic>=2.7,<3
+python-dotenv>=1.0,<2
+pytest>=8,<10
+langchain-ollama>=0.3,<2
+langchain-groq>=0.3,<2
+pypdf>=5,<7
+
