@@ -40,7 +40,7 @@ class ScreeningArtifact(BaseModel):
 
 class DocumentRecord(BaseModel):
     paper_id: str
-    status: Literal["downloaded", "manual_required", "unavailable"]
+    status: Literal["downloaded", "manual_required", "unavailable", "duplicate"]
     source_url: str
     extracted_pages_key: str | None = None
 

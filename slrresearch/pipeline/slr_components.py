@@ -22,6 +22,7 @@ from slrresearch.search.policies import LLMDecisionPolicy
 from slrresearch.rag.rag_artifacts import SearchArtifact as ReplayArtifact
 from slrresearch.rag.rag_models import ProposedEvidence
 from slrresearch.rag.rag_pipeline import build_llm_extractor, tokenize
+from slrresearch.rag.sentence_extractor import build_sentence_extractor
 from slrresearch.search.real_tools import build_real_registry
 from slrresearch.pipeline.slr_pipeline import (
     ScriptedArbiter,
@@ -131,6 +132,10 @@ def build_offline_components(artifact_dir: Path) -> SLRComponents:
         arbiter=ScriptedArbiter(human),
         mode="offline",
         fixture=True,
+        chunk_size=400,  # découpage d'origine du TD05 : rejoue les artefacts du cours à l'identique
+        chunk_overlap=80,
+        min_quote_words=1,
+        top_k=2,
     )
 
 
@@ -141,15 +146,19 @@ def build_live_components(
     llm_screening: bool = True,
     llm_planner: bool = True,
     derive_concepts: bool = True,
+    extractor_mode: str = "sentence",
 ) -> SLRComponents:
     settings = settings or Settings()
     model = JsonFallbackModel(build_model(settings))
+    # « sentence » : le LLM choisit un numéro de phrase (citation toujours exacte).
+    # « quote » : ancien mode, le LLM recopie la phrase (échoue souvent avec un petit modèle).
+    extractor = build_sentence_extractor(model) if extractor_mode == "sentence" else build_llm_extractor(model)
     return SLRComponents(
         model=model,
         registry=build_real_registry(),
         decide_factory=sequential_policy,  # chaque moteur une fois : le LLM boucle sur OpenAlex (9×) sans jamais appeler Crossref/S2
         embeddings=build_embeddings(settings),
-        extractor=grounded_extractor(build_llm_extractor(model)),
+        extractor=grounded_extractor(extractor),
         fetcher=http_pdf_fetcher,
         arbiter=console_arbiter if interactive else pending_arbiter,
         screening_model=model if llm_screening else None,

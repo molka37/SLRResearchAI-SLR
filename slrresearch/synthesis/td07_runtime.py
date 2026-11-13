@@ -92,7 +92,15 @@ def build_report_markdown(execution: ExecutionResult, evidence: list[EvidenceIte
             ])
         lines.append("")
     if execution.status == "completed":
-        lines.extend(["## Conclusion", "", "Les trois questions ont été traitées dans le périmètre du mini-corpus. Lorsque les preuves étaient insuffisantes, la note a explicité la limite au lieu d'inventer une réponse."])
+        mode_by_rq = {step.rq_id: step.mode for step in execution.plan.steps}
+        answered = sorted(rq for rq, mode in mode_by_rq.items() if mode != "limitation")
+        partial = sorted(rq for rq, mode in mode_by_rq.items() if mode == "limitation")
+        lines.extend(["## Conclusion", ""])
+        lines.append("Questions étayées par des preuves vérifiées : " + (", ".join(answered) or "aucune") + ".")
+        if partial:
+            lines.append("")
+            lines.append("Questions seulement partiellement couvertes (limite signalée, aspects attendus non retrouvés) : " + ", ".join(partial) + ".")
+        lines.extend(["", "Lorsque les preuves étaient insuffisantes, la note a explicité la limite au lieu d'inventer une réponse."])
     else:
         lines.extend(["## Note incomplète", "", "L'exécution s'est arrêtée par abstention ou épuisement du budget. Les sections non exécutées ne sont pas rédigées."])
     return "\n".join(lines)

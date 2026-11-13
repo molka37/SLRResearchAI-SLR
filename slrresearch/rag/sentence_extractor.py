@@ -1,0 +1,144 @@
+"""Extracteur par NUMÉRO de phrase : la citation est toujours exacte.
+
+Problème observé en live : un petit modèle (qwen2.5:3b) recopie mal la phrase demandée
+(reformule, tronque, traduit) et 37 propositions sur 42 étaient rejetées par la vérification.
+
+Ici le modèle ne recopie plus rien : on lui présente les phrases du contexte numérotées,
+il renvoie un NUMÉRO, et le code retrouve la phrase exacte. La citation est donc, par
+construction, un extrait mot pour mot du chunk dont elle provient. Le modèle garde le rôle
+qui lui convient (choisir la phrase qui répond à la question) ; la vérification reste en
+place derrière, sans changement.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Callable
+
+from pydantic import BaseModel, Field
+
+from slrresearch.documents.text_cleaning import garbled_ratio
+from slrresearch.rag.rag_models import ProposedEvidence
+
+BLOCK = re.compile(r"\[PAPER (?P<paper>[^\]]+)\] \[CHUNK (?P<chunk>[^\]]+)\] \[PAGE (?P<page>\d+)\]\n", re.S)
+CHUNK_NUMBER = re.compile(r"_c(\d+)$")
+
+MIN_WORDS = 8
+MAX_WORDS = 70
+MAX_SENTENCES = 40
+
+# Abréviations qui se terminent par un point sans finir la phrase.
+_ABBREVIATIONS = ("et al.", "e.g.", "i.e.", "Fig.", "Figs.", "Tab.", "vs.", "approx.", "No.", "Dr.", "cf.", "Eq.", "Ref.")
+_PLACEHOLDER = "\u2063"  # séparateur invisible, remis en « . » après le découpage
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(\[\"'\u201c])")
+_REFERENCE_LIKE = re.compile(r"doi\.org|https?://|\bdoi:|\d{4};\d+:\d+|\bPMID\b", re.I)
+
+
+class SentencePick(BaseModel):
+    """Réponse du modèle : un numéro de phrase (0 = aucune ne convient) et une réponse courte."""
+
+    sentence_id: int = Field(ge=0, description="Numéro de la phrase qui répond le mieux, 0 si aucune.")
+    answer: str = Field(default="", description="1 à 2 phrases qui répondent à la question, à partir de cette phrase.")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    number: int
+    text: str
+    paper_id: str
+    chunk_id: str
+    page: int
+
+
+def split_sentences(text: str) -> list[str]:
+    """Découpe en phrases en protégeant les abréviations (« et al. », « Fig. »…)."""
+    protected = text
+    for abbreviation in _ABBREVIATIONS:
+        protected = protected.replace(abbreviation, abbreviation.replace(".", _PLACEHOLDER))
+    parts = _SENTENCE_END.split(" ".join(protected.split()))
+    return [part.replace(_PLACEHOLDER, ".").strip() for part in parts if part.strip()]
+
+
+def _is_usable(sentence: str) -> bool:
+    words = sentence.split()
+    return (
+        MIN_WORDS <= len(words) <= MAX_WORDS
+        and not _REFERENCE_LIKE.search(sentence)
+        and garbled_ratio(sentence) < 0.1
+        and sum(ch.isalpha() for ch in sentence) / len(sentence) > 0.6
+    )
+
+
+def candidate_sentences(context: str, limit: int = MAX_SENTENCES) -> list[Candidate]:
+    """Phrases exploitables du contexte, numérotées à partir de 1, avec leur provenance.
+
+    Un chunk coupe le texte à des positions arbitraires : on écarte donc le premier fragment
+    d'un chunk qui ne commence pas la page (suite d'une phrase) et le dernier s'il n'est pas
+    terminé, pour ne jamais proposer une demi-phrase comme preuve.
+    """
+    marks = list(BLOCK.finditer(context))
+    candidates: list[Candidate] = []
+    seen: set[str] = set()
+    for i, mark in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(context)
+        sentences = split_sentences(context[mark.end():end])
+        number = CHUNK_NUMBER.search(mark["chunk"])
+        if sentences and number and int(number.group(1)) > 1:
+            sentences = sentences[1:]
+        if sentences and not sentences[-1].rstrip().endswith((".", "!", "?", ")", "]")):
+            sentences = sentences[:-1]
+        for sentence in sentences:
+            if _is_usable(sentence) and sentence not in seen:
+                seen.add(sentence)
+                candidates.append(Candidate(len(candidates) + 1, sentence, mark["paper"], mark["chunk"], int(mark["page"])))
+                if len(candidates) >= limit:
+                    return candidates
+    return candidates
+
+
+def build_prompt(question: str, candidates: list[Candidate]) -> str:
+    listing = "\n".join(f"[{c.number}] {c.text}" for c in candidates)
+    return f"""Tu aides à extraire UNE preuve d'un article scientifique (en anglais).
+Question de recherche : {question}
+
+Voici des phrases extraites de l'article, numérotées :
+{listing}
+
+Choisis le NUMÉRO de la phrase qui répond le mieux à la question.
+- Préfère un RÉSULTAT chiffré (sensibilité, rappel, précision, temps, coût…) ou une conclusion
+  des auteurs ; évite le contexte général et les phrases de méthode.
+- Si AUCUNE phrase ne répond à la question, réponds sentence_id = 0.
+- answer : 1 à 2 phrases en français, uniquement à partir de la phrase choisie. N'invente rien.
+Réponds par sentence_id (un entier) et answer."""
+
+
+def build_sentence_extractor(model) -> Callable[[str, str], ProposedEvidence]:
+    """Extracteur compatible avec `evidence_stage` : (question, contexte) -> ProposedEvidence."""
+    structured = model.with_structured_output(SentencePick)
+
+    def extract(question: str, context: str) -> ProposedEvidence:
+        marks = list(BLOCK.finditer(context))
+        if not marks:
+            raise ValueError("Contexte sans passage exploitable")
+        first = marks[0]
+        empty = dict(paper_id=first["paper"], chunk_id=first["chunk"], page=int(first["page"]))
+        candidates = candidate_sentences(context)
+        if not candidates:
+            return ProposedEvidence(answer="Aucune phrase exploitable dans le contexte.", supporting_quote="", **empty)
+        try:
+            pick = SentencePick.model_validate(structured.invoke(build_prompt(question, candidates)))
+        except ValueError:
+            return ProposedEvidence(answer="Réponse du modèle invalide.", supporting_quote="", **empty)
+        chosen = next((c for c in candidates if c.number == pick.sentence_id), None)
+        if chosen is None:  # 0 = aucune phrase pertinente, ou numéro inexistant
+            return ProposedEvidence(answer=pick.answer or "Aucune phrase pertinente.", supporting_quote="", **empty)
+        return ProposedEvidence(
+            answer=pick.answer.strip() or chosen.text,
+            supporting_quote=chosen.text,
+            paper_id=chosen.paper_id,
+            chunk_id=chosen.chunk_id,
+            page=chosen.page,
+        )
+
+    return extract

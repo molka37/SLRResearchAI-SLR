@@ -1,5 +1,6 @@
 """Configuration des véritables outils de recherche scientifique."""
 
+import os
 import time
 
 import httpx
@@ -12,7 +13,8 @@ SEMANTIC_SCHOLAR_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 
 def semantic_scholar_search(query: str, limit: int) -> list[dict]:
     """Appelle la véritable API Semantic Scholar puis normalise sa réponse."""
-    for delay in (3, 8, None):  # API publique : 429 fréquents, on réessaie avec une pause
+    headers = {"x-api-key": os.environ["SEMANTIC_SCHOLAR_API_KEY"]} if os.environ.get("SEMANTIC_SCHOLAR_API_KEY") else {}
+    for delay in (3, 8, 20, None):  # API publique : 429 fréquents, on réessaie avec des pauses croissantes
         response = httpx.get(
             SEMANTIC_SCHOLAR_URL,
             params={
@@ -21,6 +23,7 @@ def semantic_scholar_search(query: str, limit: int) -> list[dict]:
                 "fields": "title,abstract,externalIds,url,openAccessPdf",
             },
             timeout=20,
+            **({"headers": headers} if headers else {}),
         )
         if getattr(response, "status_code", 200) != 429 or delay is None:
             break

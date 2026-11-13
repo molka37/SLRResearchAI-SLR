@@ -6,6 +6,7 @@ from collections import Counter
 from difflib import SequenceMatcher
 from typing import Callable
 
+from slrresearch.documents.text_cleaning import match_key
 from slrresearch.rag.rag_models import Chunk, ProposedEvidence, VerifiedEvidence
 
 
@@ -125,18 +126,29 @@ Question : {question}
 CONTEXTE DOCUMENTAIRE :
 {context}
 
-Recopie supporting_quote mot pour mot et conserve paper_id, chunk_id et page."""
+Consignes :
+- supporting_quote : UNE phrase du contexte, recopiée mot pour mot, d'un seul bloc [CHUNK] (sans
+  coupure ni reformulation). Choisis de préférence un RÉSULTAT chiffré (sensibilité, rappel,
+  précision, temps, coût…) ou une conclusion des auteurs ; évite le contexte général, les
+  phrases de méthode et les références.
+- answer : 1 à 2 phrases, dans tes propres mots, qui répondent à la question à partir de cette
+  citation (ne recopie pas le titre de l'article).
+- Conserve paper_id, chunk_id et page du bloc d'où vient la citation."""
         return structured_model.invoke(prompt)
 
     return extract
 
 
 def _assess_proposal(proposal: ProposedEvidence, chunk: dict | None) -> tuple[str, str]:
-    """Politique fournie : transforme la comparaison en statut."""
+    """Politique fournie : transforme la comparaison en statut.
+
+    La comparaison passe par `match_key` : insensible à la casse, aux espaces, aux coupures de
+    ligne (césure « screen- / ing ») et à la typographie, qui faisaient échouer des citations exactes.
+    """
     if chunk is None:
         return "rejected", "Chunk inconnu dans le contexte récupéré."
-    quote = " ".join(proposal.supporting_quote.split()).casefold()
-    source = " ".join(chunk["text"].split()).casefold()
+    quote = match_key(proposal.supporting_quote)
+    source = match_key(chunk["text"])
     provenance_ok = proposal.page == chunk["page"] and proposal.paper_id == chunk["paper_id"]
     if quote and quote in source and provenance_ok:
         return "verified", "Citation exacte et provenance cohérente."
@@ -154,6 +166,15 @@ def verify_evidence(proposal: ProposedEvidence, selected_chunks: list[dict]) -> 
         None,
     )
     status, reason = _assess_proposal(proposal, chunk)
+    if not proposal.supporting_quote.strip():
+        reason = "Aucune phrase pertinente retenue par le modèle (citation vide)."
+    elif chunk is None:
+        # Diagnostic : « chunk inconnu » cachait deux causes très différentes.
+        quote = match_key(proposal.supporting_quote)
+        if quote and any(quote in match_key(item["text"]) for item in selected_chunks):
+            reason = "Chunk inconnu : identifiant mal recopié, mais la citation existe dans le contexte."
+        else:
+            reason = "Citation absente du contexte récupéré (non recopiée mot pour mot ou à cheval sur deux blocs)."
     return VerifiedEvidence(
         **proposal.model_dump(), status=status, verification_reason=reason
     )

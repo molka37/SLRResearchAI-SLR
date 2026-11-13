@@ -12,9 +12,11 @@ Rien n'est codé en dur : tout est injecté via ``SLRComponents``.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
+from collections import Counter
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -34,6 +36,7 @@ from slrresearch.search.contracts import SearchState
 from slrresearch.protocol.handoff import EXPECTED_TOOLS, ResearchQuestionArtifact, SearchPlanArtifact
 from slrresearch.screening.llm_screening_agent import ComparisonResult, LLMScreeningDecision, compare_decisions, screen_with_llm
 from slrresearch.documents.pdf_loader import extract_pdf_pages
+from slrresearch.documents.text_cleaning import match_key
 from slrresearch.synthesis.plan_and_execute import (
     STRATEGY_RQ_ORDER,
     build_llm_planner,
@@ -119,6 +122,24 @@ def questions_stage(model, topic: str):
     return outcome
 
 
+_STOP = {"a", "an", "and", "for", "in", "of", "on", "the", "to", "with", "by", "using", "use"}
+_GENERIC_TASKS = {"systematic review", "systematic reviews", "literature review", "review"}
+
+
+def _on_topic_tasks(tasks: list[str], topic: str) -> list[str]:
+    """Écarte les termes de tâche hors sujet (« data extraction » pour un sujet de screening) et le
+    terme générique « systematic review », qui noyait la requête OpenAlex. Repli : liste d'origine."""
+    topic_words = {w for w in re.findall(r"[a-z]+", topic.lower()) if w not in _STOP}
+    stem = lambda w: w[:5]
+    topic_stems = {stem(w) for w in topic_words}
+    kept = [
+        t for t in tasks
+        if t.lower().strip() not in _GENERIC_TASKS
+        and any(stem(w) in topic_stems for w in re.findall(r"[a-z]+", t.lower()) if w not in _STOP)
+    ]
+    return kept or tasks
+
+
 def derive_concepts(model, topic: str, questions) -> dict[str, list[str]]:
     """Le TD02 fixe SEARCH_CONCEPTS pour un seul sujet ; on les dérive du sujet."""
     prompt = (
@@ -142,7 +163,7 @@ def derive_concepts(model, topic: str, questions) -> dict[str, list[str]]:
             prompt + '\nRéponds UNIQUEMENT par un objet JSON : {"task": ["..."], "technology": ["..."]}'
         )
         concepts = SearchConcepts.model_validate(extract_json_object(str(raw.content)))
-    return {"task": concepts.task, "technology": concepts.technology}
+    return {"task": _on_topic_tasks(concepts.task, topic), "technology": concepts.technology}
 
 
 def build_boolean_query(concepts: dict[str, list[str]]) -> str:
@@ -235,7 +256,8 @@ def dedupe_papers(papers: list) -> list:
     Crossref (DOI) ou sous deux versions (preprint / éditeur) est compté deux fois.
     """
     def norm_title(t: str) -> str:
-        return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+        t = re.sub(r"\((pre-?print|version \d+)\)", " ", (t or "").lower())
+        return re.sub(r"[^a-z0-9]+", " ", t).strip()
 
     def norm_doi(d: str) -> str:
         return re.sub(r"^https?://(dx\.)?doi\.org/", "", (d or "").lower()).strip()
@@ -512,9 +534,16 @@ def http_pdf_fetcher(paper: ArtifactPaper) -> list[str] | None:
     return None
 
 
+def pages_fingerprint(pages: list[str]) -> str:
+    """Empreinte du texte intégral : détecte un même PDF remonté sous deux identifiants
+    (ex. preprint medRxiv et version éditeur, qui pointent vers le même fichier)."""
+    return hashlib.sha1(match_key(" ".join(pages))[:20000].encode("utf-8")).hexdigest()
+
+
 def documents_stage(included: list[ArtifactPaper], fetcher: Fetcher, *, fixture: bool = False):
     records: list[DocumentRecord] = []
     pages: dict[str, list[str]] = {}
+    seen: dict[str, str] = {}
     for paper in included:
         key = f"doc_{paper.id}"
         try:
@@ -523,8 +552,13 @@ def documents_stage(included: list[ArtifactPaper], fetcher: Fetcher, *, fixture:
         except (httpx.HTTPError, ValueError, OSError) as exc:
             print(f"[documents] {paper.id}: échec {type(exc).__name__}: {exc}", file=sys.stderr)
             got, failed = None, True
+        if got and (twin := seen.get(pages_fingerprint(got))):
+            print(f"[documents] {paper.id}: texte identique à {twin} : doublon écarté", file=sys.stderr)
+            records.append(DocumentRecord(paper_id=paper.id, status="duplicate", source_url=paper.url, extracted_pages_key=None))
+            continue
         if got:
             pages[key] = got
+            seen[pages_fingerprint(got)] = paper.id
             status = "downloaded"
         else:
             status = "unavailable" if failed or paper.open_access else "manual_required"
@@ -549,6 +583,14 @@ def documents_stage(included: list[ArtifactPaper], fetcher: Fetcher, *, fixture:
 # ---------------------------------------------------------------------------
 # TD05 + TD06 : RAG agentique par (RQ, document) → preuves vérifiées
 # ---------------------------------------------------------------------------
+
+# Découpage pour l'extraction de preuves. Avec 400 caractères (défaut du TD05), la plupart des
+# phrases d'article étaient coupées entre deux chunks et leur citation ne pouvait plus être vérifiée.
+EVIDENCE_CHUNK_SIZE = 1200
+EVIDENCE_CHUNK_OVERLAP = 200
+EVIDENCE_TOP_K = 3
+# Une citation de moins de N mots (« For each metric… ») n'est pas une preuve exploitable.
+MIN_QUOTE_WORDS = 8
 
 FacetProvider = Callable[[str, str], "list[EvidenceFacet]"]
 
@@ -580,6 +622,12 @@ def default_facet_provider(rq_id: str, question: str) -> list[EvidenceFacet]:
     ]
 
 
+def renumber_facets(rq_id: str, facets: list[EvidenceFacet]) -> list[EvidenceFacet]:
+    """Identifiants de facettes générés par le CODE (`rq1_f1`, `rq1_f2`…), jamais par le LLM :
+    sinon `rq2_r1` et `rq2_f1` coexistent et la couverture / le replanning comparent des noms différents."""
+    return [facet.model_copy(update={"id": f"{rq_id.lower()}_f{i}"}) for i, facet in enumerate(facets, 1)]
+
+
 def build_llm_facet_provider(model) -> FacetProvider:
     structured = model.with_structured_output(EvidenceFacetList)
 
@@ -591,9 +639,10 @@ def build_llm_facet_provider(model) -> FacetProvider:
             f"Question : {question}"
         )
         try:
-            return EvidenceFacetList.model_validate(structured.invoke(prompt)).facets
+            facets = EvidenceFacetList.model_validate(structured.invoke(prompt)).facets
         except ValueError:
             return default_facet_provider(rq_id, question)
+        return renumber_facets(rq_id, facets)
 
     return provide
 
@@ -632,18 +681,15 @@ def grounded_extractor(extractor):
     chunk du contexte, la proposition est laissée telle quelle et la vérification la rejette.
     """
 
-    def norm(text: str) -> str:
-        return " ".join(text.split()).casefold()
-
     def extract(question: str, context: str):
         proposal = extractor(question, context)
-        quote = norm(proposal.supporting_quote)
+        quote = match_key(proposal.supporting_quote)
         if not quote:
             return proposal
         marks = list(CONTEXT_BLOCK.finditer(context))
         for i, mark in enumerate(marks):
             end = marks[i + 1].start() if i + 1 < len(marks) else len(context)
-            if quote in norm(context[mark.end():end]):
+            if quote in match_key(context[mark.end():end]):
                 return proposal.model_copy(
                     update={"paper_id": mark["paper"], "chunk_id": mark["chunk"], "page": int(mark["page"])}
                 )
@@ -661,9 +707,12 @@ def evidence_stage(
     facet_provider: FacetProvider = default_facet_provider,
     decider=controlled_decider,
     paper_urls: dict[str, str] | None = None,
-    k: int = 2,
+    k: int = EVIDENCE_TOP_K,
     max_iterations: int = 2,
     memory_limit: int = 4,
+    chunk_size: int = EVIDENCE_CHUNK_SIZE,
+    chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP,
+    min_quote_words: int = MIN_QUOTE_WORDS,
 ) -> EvidenceOutcome:
     tools = build_retrieval_tools(embeddings)
     items: list[EvidenceItem] = []
@@ -678,7 +727,7 @@ def evidence_stage(
         for doc in documents:
             done += 1
             print(f"[preuves] {done}/{total} : {rq.identifier} × {doc.paper_id}", file=sys.stderr, flush=True)
-            chunks = chunk_pages(doc.paper_id, doc.pages)
+            chunks = chunk_pages(doc.paper_id, doc.pages, size=chunk_size, overlap=chunk_overlap)
             if not chunks:
                 continue
             state = run_adaptive_retrieval(
@@ -701,7 +750,16 @@ def evidence_stage(
             verified = verify_evidence(proposal, state.selected_chunks)
             if verified.status != "verified":
                 rejected.append(
-                    {"rq_id": rq.identifier, "paper_id": doc.paper_id, "status": verified.status, "reason": verified.verification_reason}
+                    {"rq_id": rq.identifier, "paper_id": doc.paper_id, "status": verified.status,
+                     "reason": verified.verification_reason, "chunk_id": verified.chunk_id,
+                     "quote": verified.supporting_quote[:400]}
+                )
+                continue
+            if len(verified.supporting_quote.split()) < min_quote_words:
+                rejected.append(
+                    {"rq_id": rq.identifier, "paper_id": doc.paper_id, "status": "rejected",
+                     "reason": f"Citation trop courte (< {min_quote_words} mots) pour constituer une preuve.",
+                     "chunk_id": verified.chunk_id, "quote": verified.supporting_quote[:400]}
                 )
                 continue
             items.append(
@@ -831,6 +889,10 @@ class SLRComponents:
     derive_concepts: bool = False  # live : termes de recherche dérivés du sujet (sinon ceux du TD02)
     mode: str = "offline"
     fixture: bool = False
+    chunk_size: int = EVIDENCE_CHUNK_SIZE
+    chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP
+    min_quote_words: int = MIN_QUOTE_WORDS
+    top_k: int = EVIDENCE_TOP_K
 
 
 @dataclass
@@ -876,7 +938,15 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
         report = build_slr_report(ctx, flow, stages, synthesis, evidence or [])
         report_path = config.workdir / "slr_report.md"
         report_path.write_text(report, encoding="utf-8")
-        _write_json(artifacts / "slr_run.json", {"topic": config.topic, "mode": components.mode, "halted_at": halted_at, "flow": flow, "stages": stages})
+        _write_json(artifacts / "slr_run.json", {
+            "topic": config.topic, "mode": components.mode, "halted_at": halted_at, "flow": flow, "stages": stages,
+            "provenance": {
+                "run_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "llm": getattr(components.model, "model", None) or getattr(components.model, "model_name", None) or type(components.model).__name__,
+                "chunk_size": components.chunk_size, "chunk_overlap": components.chunk_overlap,
+                "min_quote_words": components.min_quote_words, "top_k": components.top_k,
+            },
+        })
         return SLRResult(
             status="halted" if halted_at else "completed",
             halted_at=halted_at, flow=flow, stages=stages, report_path=report_path, report=report,
@@ -938,7 +1008,9 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     documents, lineage = load_rag_handoff(artifacts)  # code du TD05 : joint les 3 artefacts
     ctx["manifest"] = manifest
     ctx["lineage"] = lineage
-    flow.update(fulltext_retrieved=len(documents), fulltext_unavailable=len(included) - len(documents))
+    duplicates = sum(1 for d in manifest.documents if d.status == "duplicate")
+    flow.update(fulltext_retrieved=len(documents), fulltext_duplicate=duplicates,
+                fulltext_unavailable=len(included) - len(documents) - duplicates)
     log("Documents", "done", retrieved=len(documents), unavailable=flow["fulltext_unavailable"])
     if not documents:
         return finish("Documents")
@@ -948,6 +1020,8 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
         documents, outcome.questions, embeddings=components.embeddings, extractor=components.extractor,
         facet_provider=components.facet_provider, decider=components.decider,
         paper_urls={p.id: p.url for p in search_artifact.papers},
+        chunk_size=components.chunk_size, chunk_overlap=components.chunk_overlap,
+        min_quote_words=components.min_quote_words, k=components.top_k,
     )
     _write_json(artifacts / "slr_evidence.json", {"required_rqs": sorted({e.rq_id for e in evid.items}), "evidence": [e.model_dump() for e in evid.items], "rejected": evid.rejected, "traces": evid.traces})
     ctx["evidence_outcome"] = evid
@@ -1020,6 +1094,7 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
             ("En attente d'arbitrage humain (non inclus)", flow.get("pending_human")),
             ("Retenus pour texte intégral", flow.get("included")),
             ("Textes intégraux obtenus", flow.get("fulltext_retrieved")),
+            ("Textes intégraux en doublon (même PDF sous deux identifiants)", flow.get("fulltext_duplicate") or None),
             ("Textes intégraux indisponibles", flow.get("fulltext_unavailable")),
             ("Preuves vérifiées", flow.get("evidence_verified")),
             ("Preuves rejetées par la vérification", flow.get("evidence_rejected")),
@@ -1042,7 +1117,13 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
             lines.append(f"| {item.id} | {item.rq_id} | {item.paper_title} (`{item.paper_id}`) | {item.page} | {', '.join(item.facets) or '—'} |")
         outcome = ctx.get("evidence_outcome")
         if outcome and outcome.rejected:
-            lines += ["", f"{len(outcome.rejected)} proposition(s) rejetée(s) ou à revoir (citation non ancrée dans le passage)."]
+            reasons = Counter(r["reason"] for r in outcome.rejected)
+            lines += ["", f"{len(outcome.rejected)} proposition(s) rejetée(s) ou à revoir :"]
+            lines += [f"- {count} × {reason}" for reason, count in reasons.most_common()]
+        answered = {item.rq_id for item in evidence}
+        uncovered = [q.identifier for q in ctx.get("questions", []) if q.identifier not in answered]
+        if uncovered:
+            lines += ["", "Questions SANS aucune preuve vérifiée (non répondues) : " + ", ".join(uncovered) + "."]
 
     if synthesis:
         metrics = {(c["metrics"].rq_coverage, c["metrics"].consistency, c["metrics"].section_coverage) for c in synthesis.comparisons if c["metrics"].valid}
