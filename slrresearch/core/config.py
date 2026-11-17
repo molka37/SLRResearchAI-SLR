@@ -13,7 +13,7 @@ class Settings:
     ollama_model: str = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     embedding_model: str = os.getenv("EMBEDDING_MODEL", "nomic-embed-text")
-    groq_api_key: str = os.getenv("GROQ_API_KEY", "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")
+    groq_api_key: str = os.getenv("GROQ_API_KEY", "")  # jamais de clé dans le code : uniquement dans .env
     groq_model: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 

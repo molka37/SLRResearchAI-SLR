@@ -1238,9 +1238,6 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
     if ctx.get("quality"):
         lines += [""] + quality_report_markdown(ctx["quality"])
 
-    if ctx.get("quality"):
-        lines += [""] + quality_report_markdown(ctx["quality"])
-
     lines += [
         "", "## 7. Limites", "",
         "- Recherche limitée à trois sources et à une requête booléenne unique ; aucune recherche exhaustive ni protocole préenregistré.",
