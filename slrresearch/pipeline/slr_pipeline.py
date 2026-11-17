@@ -27,7 +27,7 @@ from typing import Callable
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
-from slrresearch.rag.agentic_rag import controlled_decider, run_adaptive_retrieval
+from slrresearch.rag.agentic_rag import controlled_decider, evaluate_facets, run_adaptive_retrieval
 from slrresearch.rag.agentic_rag_models import AdaptiveRAGState, EvidenceFacet, RetrievalAction
 from slrresearch.rag.agentic_rag_runtime import build_retrieval_tools
 from slrresearch.screening.artifacts import PaperRecord as ArtifactPaper
@@ -36,7 +36,7 @@ from slrresearch.search.contracts import SearchState
 from slrresearch.protocol.handoff import EXPECTED_TOOLS, ResearchQuestionArtifact, SearchPlanArtifact
 from slrresearch.screening.llm_screening_agent import ComparisonResult, LLMScreeningDecision, compare_decisions, screen_with_llm
 from slrresearch.documents.pdf_loader import extract_pdf_pages
-from slrresearch.documents.text_cleaning import match_key
+from slrresearch.documents.text_cleaning import match_key, prepare_pages_for_evidence
 from slrresearch.synthesis.plan_and_execute import (
     STRATEGY_RQ_ORDER,
     build_llm_planner,
@@ -59,6 +59,7 @@ from slrresearch.search.react_agent import run_react_agent
 from slrresearch.screening.screening_agent import ScreeningAgent, ScreeningDecision
 from slrresearch.protocol.search_plan import SEARCH_CONCEPTS, build_few_shot_prompt, build_queries, run_controlled_workflow
 from slrresearch.synthesis.td07_runtime import build_report_markdown
+from slrresearch.pipeline.slr_quality import quality_report_markdown, quality_stage, validated_execution
 
 
 class HumanReviewRequired(RuntimeError):
@@ -580,6 +581,39 @@ def documents_stage(included: list[ArtifactPaper], fetcher: Fetcher, *, fixture:
     return manifest, pages
 
 
+ABSTRACT_MIN_WORDS = 40
+
+
+def abstract_fallback_documents(manifest, papers: dict[str, ArtifactPaper], min_words: int = ABSTRACT_MIN_WORDS) -> list[SourceDocument]:
+    """Résumés des études retenues dont le texte intégral n'a pas pu être obtenu.
+
+    Les éditeurs qui bloquent les scripts (MDPI, JMIR, Elsevier…) privaient la synthèse de 7 études
+    sur 17. Leur résumé, déjà présent dans les résultats de recherche, contient souvent les chiffres
+    principaux : on l'utilise comme une page unique, et chaque preuve qui en vient est marquée
+    `source="abstract"` dans le rapport.
+    """
+    def words(title: str) -> set[str]:
+        return {w for w in re.findall(r"[a-z0-9]+", title.lower()) if len(w) > 2}
+
+    # Une même étude publiée deux fois (preprint téléchargé + article éditeur bloqué) ne doit pas
+    # être comptée deux fois : on écarte le résumé si son titre recouvre celui d'un texte intégral.
+    fulltext_titles = [words(papers[r.paper_id].title) for r in manifest.documents
+                       if r.status == "downloaded" and r.paper_id in papers]
+    documents = []
+    for record in manifest.documents:
+        paper = papers.get(record.paper_id)
+        if record.status not in {"unavailable", "manual_required"} or not paper:
+            continue
+        if len((paper.abstract or "").split()) < min_words:
+            continue
+        title = words(paper.title)
+        if any(len(title & other) / max(1, len(title | other)) >= 0.6 for other in fulltext_titles):
+            print(f"[documents] {paper.id}: même étude qu'un texte intégral déjà obtenu : résumé non utilisé", file=sys.stderr)
+            continue
+        documents.append(SourceDocument(paper_id=paper.id, title=paper.title, pages=[paper.abstract]))
+    return documents
+
+
 # ---------------------------------------------------------------------------
 # TD05 + TD06 : RAG agentique par (RQ, document) → preuves vérifiées
 # ---------------------------------------------------------------------------
@@ -707,6 +741,8 @@ def evidence_stage(
     facet_provider: FacetProvider = default_facet_provider,
     decider=controlled_decider,
     paper_urls: dict[str, str] | None = None,
+    paper_years: dict[str, int | None] | None = None,
+    abstract_only: set[str] | None = None,
     k: int = EVIDENCE_TOP_K,
     max_iterations: int = 2,
     memory_limit: int = 4,
@@ -727,7 +763,10 @@ def evidence_stage(
         for doc in documents:
             done += 1
             print(f"[preuves] {done}/{total} : {rq.identifier} × {doc.paper_id}", file=sys.stderr, flush=True)
-            chunks = chunk_pages(doc.paper_id, doc.pages, size=chunk_size, overlap=chunk_overlap)
+            # En-têtes de page et bibliographie retirés AVANT le découpage : sinon le retrieval
+            # remontait des listes de références et le modèle citait le titre d'un autre article.
+            pages = prepare_pages_for_evidence(doc.pages)
+            chunks = chunk_pages(doc.paper_id, pages, size=chunk_size, overlap=chunk_overlap)
             if not chunks:
                 continue
             state = run_adaptive_retrieval(
@@ -747,6 +786,15 @@ def evidence_stage(
             if not state.selected_chunks:
                 continue
             proposal = extractor(rq.question, build_context(state.selected_chunks))
+            if not proposal.supporting_quote.strip():
+                # Le modèle a jugé qu'aucune phrase ne répond : c'est une ABSTENTION légitime,
+                # pas un échec de vérification. On la compte à part.
+                rejected.append(
+                    {"rq_id": rq.identifier, "paper_id": doc.paper_id, "status": "no_evidence",
+                     "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle).",
+                     "chunk_id": proposal.chunk_id, "quote": ""}
+                )
+                continue
             verified = verify_evidence(proposal, state.selected_chunks)
             if verified.status != "verified":
                 rejected.append(
@@ -771,8 +819,12 @@ def evidence_stage(
                     paper_title=doc.title,
                     finding=verified.answer,
                     text=verified.supporting_quote,
+                    year=(paper_years or {}).get(doc.paper_id) or 0,
+                    source="abstract" if doc.paper_id in (abstract_only or set()) else "fulltext",
                     source_url=(paper_urls or {}).get(doc.paper_id, ""),
-                    facets=state.covered_facets,
+                    # Facettes couvertes par la CITATION, pas par l'ensemble des chunks récupérés :
+                    # sinon une phrase sur la charge de travail « couvrait » aussi la précision.
+                    facets=evaluate_facets([{"text": verified.supporting_quote}], facets)[0],
                     page=verified.page,
                 )
             )
@@ -886,6 +938,8 @@ class SLRComponents:
     decider: Callable = controlled_decider
     concepts: dict | None = None
     use_llm_planner: bool = False
+    quality_judge: Callable | None = None  # TD08 : juge LLM (build_llm_judge) ; None = règles seules
+    relevance_checker: Callable | None = None  # TD08 : la preuve répond-elle à la RQ ? (LLM)
     derive_concepts: bool = False  # live : termes de recherche dérivés du sujet (sinon ceux du TD02)
     mode: str = "offline"
     fixture: bool = False
@@ -1011,7 +1065,10 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     duplicates = sum(1 for d in manifest.documents if d.status == "duplicate")
     flow.update(fulltext_retrieved=len(documents), fulltext_duplicate=duplicates,
                 fulltext_unavailable=len(included) - len(documents) - duplicates)
-    log("Documents", "done", retrieved=len(documents), unavailable=flow["fulltext_unavailable"])
+    abstracts = abstract_fallback_documents(manifest, by_id)
+    documents = documents + abstracts
+    flow.update(abstract_only=len(abstracts))
+    log("Documents", "done", retrieved=len(documents) - len(abstracts), unavailable=flow["fulltext_unavailable"], abstract_only=len(abstracts))
     if not documents:
         return finish("Documents")
 
@@ -1020,13 +1077,18 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
         documents, outcome.questions, embeddings=components.embeddings, extractor=components.extractor,
         facet_provider=components.facet_provider, decider=components.decider,
         paper_urls={p.id: p.url for p in search_artifact.papers},
+        paper_years={p.id: p.year for p in search_artifact.papers},
+        abstract_only={d.paper_id for d in abstracts},
         chunk_size=components.chunk_size, chunk_overlap=components.chunk_overlap,
         min_quote_words=components.min_quote_words, k=components.top_k,
     )
-    _write_json(artifacts / "slr_evidence.json", {"required_rqs": sorted({e.rq_id for e in evid.items}), "evidence": [e.model_dump() for e in evid.items], "rejected": evid.rejected, "traces": evid.traces})
+    evidence_payload = {"required_rqs": sorted({e.rq_id for e in evid.items}), "evidence": [e.model_dump() for e in evid.items], "rejected": evid.rejected, "traces": evid.traces}
+    _write_json(artifacts / "slr_evidence.json", evidence_payload)
     ctx["evidence_outcome"] = evid
-    flow.update(evidence_verified=len(evid.items), evidence_rejected=len(evid.rejected), rqs_with_evidence=len({e.rq_id for e in evid.items}))
-    log("TD05-06 preuves", "done", verified=len(evid.items), rejected=len(evid.rejected))
+    abstained = sum(1 for r in evid.rejected if r["status"] == "no_evidence")
+    flow.update(evidence_verified=len(evid.items), evidence_rejected=len(evid.rejected) - abstained,
+                evidence_abstained=abstained, rqs_with_evidence=len({e.rq_id for e in evid.items}))
+    log("TD05-06 preuves", "done", verified=len(evid.items), rejected=len(evid.rejected) - abstained, abstained=abstained)
     if not evid.items:
         return finish("TD05-06 preuves")
 
@@ -1039,6 +1101,27 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     synthesis = synthesis_stage(evid.items, planner, limitation_replanner, config.objective)
     log("TD07 plan-and-execute", synthesis.adaptive.status, strategy=synthesis.chosen_strategy,
         classic=synthesis.classic.status, revisions=synthesis.adaptive.revisions)
+
+    # TD08 : QualityAgent + superviseur (contrôle de la note avant livraison)
+    quality = quality_stage(
+        synthesis, evid.items, outcome.questions,
+        {"search": json.loads(search_artifact.model_dump_json()),
+         "screening": {"decisions": [r.model_dump() for r in screening.records]},
+         "rag": evidence_payload},
+        judge=components.quality_judge,
+        relevance_checker=components.relevance_checker,
+    )
+    ctx["quality"] = quality
+    _write_json(artifacts / "td07_writing_artifact.json", {"draft_report": quality.draft, "repaired_report": quality.final_report})
+    _write_json(artifacts / "td08_quality.json", {
+        "status": quality.result.status, "transitions": quality.result.transitions,
+        "history": [q.model_dump() for q in quality.history],
+        "handoffs": [h.model_dump(exclude={"artifact"}) | {"artifact_keys": sorted(h.artifact)} for h in quality.result.handoffs],
+    })
+    final = quality.result.state.quality
+    flow.update(quality_verdict=final.verdict, quality_score=round(final.score, 3))
+    log("TD08 qualité", quality.result.status, verdict=final.verdict, score=round(final.score, 3),
+        evaluations=len(quality.history), llm_judge=components.quality_judge is not None)
     return finish(None, synthesis, evid.items)
 
 
@@ -1096,8 +1179,10 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
             ("Textes intégraux obtenus", flow.get("fulltext_retrieved")),
             ("Textes intégraux en doublon (même PDF sous deux identifiants)", flow.get("fulltext_duplicate") or None),
             ("Textes intégraux indisponibles", flow.get("fulltext_unavailable")),
+            ("… dont exploités via leur seul résumé", flow.get("abstract_only")),
             ("Preuves vérifiées", flow.get("evidence_verified")),
             ("Preuves rejetées par la vérification", flow.get("evidence_rejected")),
+            ("Couples (RQ, étude) sans phrase pertinente (abstention)", flow.get("evidence_abstained")),
         ]
         lines += [f"| {label} | {value} |" for label, value in rows if value is not None]
         screening = ctx.get("screening")
@@ -1112,14 +1197,21 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
                 lines += ["", "Cas en attente (voir `artifacts/human_review_queue.json`) : " + ", ".join(p["paper_id"] for p in screening.pending) + "."]
 
     if evidence:
-        lines += ["", "## 4. Extraction des preuves (TD05–TD06)", "", "| Preuve | RQ | Étude | Page | Facettes couvertes |", "|---|---|---|---:|---|"]
+        lines += ["", "## 4. Extraction des preuves (TD05–TD06)", "", "| Preuve | RQ | Étude | Année | Source | Facettes couvertes |", "|---|---|---|---:|---|---|"]
         for item in evidence:
-            lines.append(f"| {item.id} | {item.rq_id} | {item.paper_title} (`{item.paper_id}`) | {item.page} | {', '.join(item.facets) or '—'} |")
+            where = "résumé" if item.source == "abstract" else f"p. {item.page}"
+            lines.append(f"| {item.id} | {item.rq_id} | {item.paper_title} (`{item.paper_id}`) | {item.year or '—'} | {where} | {', '.join(item.facets) or '—'} |")
+        if any(item.source == "abstract" for item in evidence):
+            lines += ["", "Les preuves marquées « résumé » viennent du seul résumé : texte intégral non accessible, résultats moins détaillés."]
         outcome = ctx.get("evidence_outcome")
-        if outcome and outcome.rejected:
-            reasons = Counter(r["reason"] for r in outcome.rejected)
-            lines += ["", f"{len(outcome.rejected)} proposition(s) rejetée(s) ou à revoir :"]
+        refused = [r for r in (outcome.rejected if outcome else []) if r["status"] != "no_evidence"]
+        abstentions = len(outcome.rejected) - len(refused) if outcome else 0
+        if refused:
+            reasons = Counter(r["reason"] for r in refused)
+            lines += ["", f"{len(refused)} proposition(s) rejetée(s) ou à revoir :"]
             lines += [f"- {count} × {reason}" for reason, count in reasons.most_common()]
+        if abstentions:
+            lines += ["", f"{abstentions} couple(s) (RQ, étude) sans phrase pertinente : le modèle s'est abstenu plutôt que de citer un passage hors sujet."]
         answered = {item.rq_id for item in evidence}
         uncovered = [q.identifier for q in ctx.get("questions", []) if q.identifier not in answered]
         if uncovered:
@@ -1138,16 +1230,22 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
         if gaps:
             lines += ["", "Aspects attendus mais non retrouvés dans les preuves (signalés comme limites, jamais inventés) :"]
             lines += [f"- {rq} : {', '.join(missing)}" for rq, missing in gaps]
-        lines += ["", _demote(build_report_markdown(synthesis.adaptive, evidence), 2)]
+        execution = synthesis.adaptive
+        if ctx.get("quality"):  # version validée par le TD08 : affirmations retirées absentes
+            execution = validated_execution(execution, ctx["quality"].removed_evidence_ids)
+        lines += ["", _demote(build_report_markdown(execution, evidence), 2)]
+
+    if ctx.get("quality"):
+        lines += [""] + quality_report_markdown(ctx["quality"])
 
     lines += [
-        "", "## 6. Limites", "",
+        "", "## 7. Limites", "",
         "- Recherche limitée à trois sources et à une requête booléenne unique ; aucune recherche exhaustive ni protocole préenregistré.",
         "- Screening par un seul agent déterministe, un LLM optionnel et un arbitre humain : pas de double évaluation indépendante.",
         "- Aucune évaluation du risque de biais ; synthèse narrative extractive, sans méta-analyse.",
-        "- Les preuves sont des passages vérifiés dans le texte intégral ; les études sans texte accessible sont signalées mais non exploitées.",
+        "- Les preuves sont des passages vérifiés dans le texte intégral ou, à défaut, dans le résumé (signalé « résumé »).",
         "- Ce document est un livrable pédagogique traçable, **pas** une SLR publiable.",
-        "", "## 7. Traçabilité", "",
-        "Artefacts produits dans `artifacts/` : `search_plan.json`, `search_results.json`, `screening_decisions.json`, `human_review_queue.json`, `document_manifest.json`, `extracted_pages.json`, `slr_evidence.json`, `slr_run.json`.",
+        "", "## 8. Traçabilité", "",
+        "Artefacts produits dans `artifacts/` : `search_plan.json`, `search_results.json`, `screening_decisions.json`, `human_review_queue.json`, `document_manifest.json`, `extracted_pages.json`, `slr_evidence.json`, `td07_writing_artifact.json`, `td08_quality.json`, `slr_run.json`.",
     ]
     return "\n".join(lines) + "\n"

@@ -226,7 +226,8 @@ def execute_step(
             missing_facets=missing,
         )
 
-    content = " ".join(item.finding or item.text for item in selected)
+    # Chaque phrase de la synthèse renvoie à sa preuve : le lecteur sait d'où vient chaque chiffre.
+    content = " ".join(f"{(item.finding or item.text).strip()} [{item.id}]" for item in selected)
     if step.mode == "limitation":
         content += f" Limite scientifique explicitée par le plan révisé : {step.objective}"
     return StepResult(step_id=step.id, status="success", content=content, citations=citations, covered_facets=covered, missing_facets=missing)

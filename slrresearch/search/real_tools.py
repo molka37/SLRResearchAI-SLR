@@ -20,7 +20,7 @@ def semantic_scholar_search(query: str, limit: int) -> list[dict]:
             params={
                 "query": query,
                 "limit": limit,
-                "fields": "title,abstract,externalIds,url,openAccessPdf",
+                "fields": "title,abstract,externalIds,url,openAccessPdf,year",
             },
             timeout=20,
             **({"headers": headers} if headers else {}),
@@ -40,6 +40,7 @@ def semantic_scholar_search(query: str, limit: int) -> list[dict]:
                 or item.get("url", "")
             ),
             "open_access": bool((item.get("openAccessPdf") or {}).get("url")),
+            "year": item.get("year"),
         }
         for item in response.json().get("data", [])
     ]
@@ -76,6 +77,7 @@ def openalex_strict_search(query: str, limit: int) -> list[dict]:
                 or item["id"]
             ),
             "open_access": bool((item.get("open_access") or {}).get("is_oa")),
+            "year": item.get("publication_year"),
         }
         for item in response.json().get("results", [])
     ]

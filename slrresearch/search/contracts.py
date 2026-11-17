@@ -13,6 +13,7 @@ class PaperRecord(BaseModel):
     source: str
     url: str = ""
     open_access: bool = False
+    year: int | None = None
 
 
 class AgentAction(BaseModel):

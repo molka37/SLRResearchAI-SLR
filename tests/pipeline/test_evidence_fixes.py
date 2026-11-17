@@ -62,3 +62,64 @@ def test_documents_stage_ecarte_un_meme_pdf_sous_deux_identifiants():
     manifest, stored = documents_stage([a, b], lambda paper: list(pages))
     assert [d.status for d in manifest.documents] == ["downloaded", "duplicate"]
     assert list(stored) == ["doc_p1"]
+
+
+def test_facettes_calculees_sur_la_citation_et_annee_propagee():
+    quote = "Sensitivity reached 0.97 and specificity 0.41 when screening abstracts with GPT-4 in this study."
+    text = "Workload and cost were reduced by half for the human team. " + quote
+    rq = [SimpleNamespace(identifier="RQ1", question="How accurate is screening sensitivity?")]
+    facets = [EvidenceFacet(id="rq1_f1", label="acc", keywords=["sensitivity"], query_hint="sensitivity"),
+              EvidenceFacet(id="rq1_f2", label="cost", keywords=["workload"], query_hint="workload")]
+    out = evidence_stage([_doc(text)], rq, embeddings=HashingEmbeddings(), extractor=_extractor(quote),
+                         facet_provider=lambda rq_id, q: facets, paper_years={"P1": 2024})
+    assert out.items[0].facets == ["rq1_f1"]  # « workload » est dans le chunk, pas dans la citation
+    assert out.items[0].year == 2024
+
+
+def test_abstention_du_modele_distinguee_d_un_rejet():
+    text = "Sensitivity reached 0.97 and specificity 0.41 when screening abstracts with GPT-4 in this study."
+    rq = [SimpleNamespace(identifier="RQ1", question="How accurate is screening sensitivity?")]
+    out = evidence_stage([_doc(text)], rq, embeddings=HashingEmbeddings(), extractor=_extractor(""))
+    assert not out.items and out.rejected[0]["status"] == "no_evidence"
+
+
+def test_bibliographie_jamais_citee_comme_preuve():
+    body = "Sensitivity reached 0.97 and specificity 0.41 when screening abstracts with GPT-4 in this study."
+    refs = ("References 1. Matsui, K. et al. Human-Comparable Sensitivity of Large Language Models. J Med Internet Res 26, "
+            "e52758 (2024). 2. Oami, T., Okada, Y. & Nakada, T. Performance of a Large Language Model in Screening. "
+            "JAMA Netw Open 7, e2420496 (2024). 3. Cohen AM, Hersh WR. Reducing workload. JAMIA. 2006;13(2):206–19.")
+    doc = SimpleNamespace(paper_id="P1", title="T", pages=["intro", "methods", f"{body} {refs}"])
+    rq = [SimpleNamespace(identifier="RQ1", question="Human-comparable sensitivity of large language models")]
+    out = evidence_stage([doc], rq, embeddings=HashingEmbeddings(),
+                         extractor=_extractor("Matsui, K. et al. Human-Comparable Sensitivity of Large Language Models."))
+    assert not out.items and out.rejected[0]["status"] in {"rejected", "human_review"}
+
+
+def test_resume_utilise_quand_le_texte_integral_manque():
+    from slrresearch.pipeline.slr_pipeline import abstract_fallback_documents
+    from slrresearch.rag.rag_artifacts import DocumentManifest
+    abstract = " ".join(["GPT-4 reached a sensitivity of 0.96 in title and abstract screening."] * 5)
+    papers = {
+        "A": SimpleNamespace(id="A", title="LLM screening with GPT-4 in bipolar reviews", abstract=abstract),
+        "B": SimpleNamespace(id="B", title="Jev decision model for title and abstract screening", abstract=abstract),
+        "C": SimpleNamespace(id="C", title="Jev, a System One model, for title and abstract screening", abstract=""),
+        "D": SimpleNamespace(id="D", title="Short", abstract="Too short."),
+    }
+    manifest = DocumentManifest.model_validate({
+        "schema_version": "1.0", "origin": "DOCUMENT_PREPARATION", "source_artifact": "s", "pedagogical_fixture": False,
+        "documents": [
+            {"paper_id": "A", "status": "unavailable", "source_url": "", "extracted_pages_key": None},
+            {"paper_id": "B", "status": "manual_required", "source_url": "", "extracted_pages_key": None},
+            {"paper_id": "C", "status": "downloaded", "source_url": "", "extracted_pages_key": "doc_C"},
+            {"paper_id": "D", "status": "unavailable", "source_url": "", "extracted_pages_key": None},
+        ]})
+    docs = abstract_fallback_documents(manifest, papers)
+    # A : résumé utilisé ; B : même étude que C (texte intégral) ; D : résumé trop court
+    assert [d.paper_id for d in docs] == ["A"] and docs[0].pages == [abstract]
+
+
+def test_preuve_issue_du_resume_marquee():
+    text = "Sensitivity reached 0.97 and specificity 0.41 when screening abstracts with GPT-4 in this study."
+    rq = [SimpleNamespace(identifier="RQ1", question="How accurate is screening sensitivity?")]
+    out = evidence_stage([_doc(text)], rq, embeddings=HashingEmbeddings(), extractor=_extractor(text), abstract_only={"P1"})
+    assert out.items[0].source == "abstract"

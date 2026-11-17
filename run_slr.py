@@ -28,6 +28,7 @@ def parse_args():
     parser.add_argument("--no-llm-screening", action="store_true", help="live : désactive le screening B (LLM)")
     parser.add_argument("--course-queries", action="store_true", help="live : garde les termes de recherche du TD02 (sujet du cours) au lieu de les dériver du sujet")
     parser.add_argument("--no-llm-planner", action="store_true", help="live : planner déterministe")
+    parser.add_argument("--no-llm-judge", action="store_true", help="live : TD08 sans juge LLM (règles seules)")
     return parser.parse_args()
 
 
@@ -41,6 +42,7 @@ def main():
             llm_screening=not args.no_llm_screening,
             llm_planner=not args.no_llm_planner,
             derive_concepts=not args.course_queries,
+            llm_judge=not args.no_llm_judge,
         )
     kwargs = {}
     if args.include_terms is not None:

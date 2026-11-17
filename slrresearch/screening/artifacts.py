@@ -13,6 +13,7 @@ class PaperRecord(BaseModel):
     source: str = Field(min_length=1)
     url: str = ""
     open_access: bool = False
+    year: int | None = None
 
 
 class SearchMetadata(BaseModel):

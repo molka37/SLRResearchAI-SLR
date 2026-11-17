@@ -18,7 +18,7 @@ from typing import Callable
 
 from pydantic import BaseModel, Field
 
-from slrresearch.documents.text_cleaning import garbled_ratio
+from slrresearch.documents.text_cleaning import garbled_ratio, reference_density
 from slrresearch.rag.rag_models import ProposedEvidence
 
 BLOCK = re.compile(r"\[PAPER (?P<paper>[^\]]+)\] \[CHUNK (?P<chunk>[^\]]+)\] \[PAGE (?P<page>\d+)\]\n", re.S)
@@ -33,6 +33,21 @@ _ABBREVIATIONS = ("et al.", "e.g.", "i.e.", "Fig.", "Figs.", "Tab.", "vs.", "app
 _PLACEHOLDER = "\u2063"  # séparateur invisible, remis en « . » après le découpage
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(\[\"'\u201c])")
 _REFERENCE_LIKE = re.compile(r"doi\.org|https?://|\bdoi:|\d{4};\d+:\d+|\bPMID\b", re.I)
+# Entrée de bibliographie : la phrase commence par un auteur (« Matsui, K. et al. », « Cohen AM, »).
+_STARTS_WITH_AUTHOR = re.compile(r"^(?:\d{1,3}[.\])]\s+)?[A-Z][A-Za-zÀ-ÿ'’\-]+(?:,\s(?:[A-Z]\.\s?){1,3}|\s[A-Z]{1,3},)")
+# Rubriques administratives : jamais une preuve scientifique.
+_BOILERPLATE = re.compile(
+    r"^(?:Keywords?|Key\s?words|Abbreviations|Funding|Financial declaration|Competing interests|Conflicts? of interest"
+    r"|Acknowledge?ments?|Author contributions|Data availability|Availability of data|Ethics approval|Consent for publication"
+    r"|Supplementary|Publisher['’]s Note|Correspondence)\b",
+    re.I,
+)
+# Bruit en tête de phrase : appels de note collés (« 13 - 1 5 Errors… ») ou titre de section numéroté
+# (« 5 Conclusions The use… »). On ne retire qu'un PRÉFIXE : la phrase reste un extrait exact du chunk.
+_LEADING_CALLS = re.compile(r"^(?:[\d\s,;–\-]*\d[\d\s,;–\-]*)\s+(?=[A-Z])")
+_LEADING_HEADING = re.compile(
+    r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:Introduction|Background|Methods?|Materials and methods|Results|Discussion|Conclusions?|Limitations)\s+(?=[A-Z])"
+)
 
 
 class SentencePick(BaseModel):
@@ -60,11 +75,51 @@ def split_sentences(text: str) -> list[str]:
     return [part.replace(_PLACEHOLDER, ".").strip() for part in parts if part.strip()]
 
 
+# Phrase qui résume un AUTRE travail : appel numérique « [36] », « [12, 14] », ou phrase qui
+# commence par un pronome renvoyant à d'autres auteurs (« They also… like that of Guo et al. »).
+_BRACKET_CITATION = re.compile(r"\[\d{1,3}(?:\s*[,–-]\s*\d{1,3})*\]")
+_CONTEXT_START = re.compile(r"^(?:They|Their|These authors|Those authors|He|She)\b")
+# Appels de note restés AU MILIEU de la phrase (« scores 10- 1 2 and LLM ») : on ne peut pas les
+# retirer (la citation doit rester un extrait exact), donc on écarte la phrase.
+_INLINE_CALLS = re.compile(r"\b\d{1,3}\s?[-–]\s?\d(?:\s\d)+\b")
+
+
+def cites_other_work(sentence: str) -> bool:
+    """Vrai pour une phrase de contexte qui rapporte le résultat d'un autre article."""
+    return bool(_BRACKET_CITATION.search(sentence) or _CONTEXT_START.match(sentence))
+
+
+def trim_noise(sentence: str) -> str:
+    """Retire les appels de note et titres de section collés en tête de phrase."""
+    previous = None
+    while previous != sentence:
+        previous = sentence
+        sentence = _LEADING_HEADING.sub("", _LEADING_CALLS.sub("", sentence)).strip()
+    return sentence
+
+
+def looks_like_citation(sentence: str) -> bool:
+    """Vrai pour une entrée de bibliographie ou une rubrique administrative.
+
+    Un résultat qui CITE un travail (« … according to Smith et al. 2023 ») reste exploitable ;
+    ce qui est écarté, c'est la référence elle-même : elle donne le titre d'un AUTRE article,
+    que le modèle prenait pour un résultat de l'article étudié.
+    """
+    return bool(
+        _STARTS_WITH_AUTHOR.match(sentence)
+        or _BOILERPLATE.match(sentence)
+        or reference_density(sentence) >= 15
+    )
+
+
 def _is_usable(sentence: str) -> bool:
     words = sentence.split()
     return (
         MIN_WORDS <= len(words) <= MAX_WORDS
         and not _REFERENCE_LIKE.search(sentence)
+        and not looks_like_citation(sentence)
+        and not cites_other_work(sentence)
+        and not _INLINE_CALLS.search(sentence)
         and garbled_ratio(sentence) < 0.1
         and sum(ch.isalpha() for ch in sentence) / len(sentence) > 0.6
     )
@@ -88,7 +143,7 @@ def candidate_sentences(context: str, limit: int = MAX_SENTENCES) -> list[Candid
             sentences = sentences[1:]
         if sentences and not sentences[-1].rstrip().endswith((".", "!", "?", ")", "]")):
             sentences = sentences[:-1]
-        for sentence in sentences:
+        for sentence in map(trim_noise, sentences):
             if _is_usable(sentence) and sentence not in seen:
                 seen.add(sentence)
                 candidates.append(Candidate(len(candidates) + 1, sentence, mark["paper"], mark["chunk"], int(mark["page"])))
@@ -107,9 +162,14 @@ Voici des phrases extraites de l'article, numérotées :
 
 Choisis le NUMÉRO de la phrase qui répond le mieux à la question.
 - Préfère un RÉSULTAT chiffré (sensibilité, rappel, précision, temps, coût…) ou une conclusion
-  des auteurs ; évite le contexte général et les phrases de méthode.
-- Si AUCUNE phrase ne répond à la question, réponds sentence_id = 0.
-- answer : 1 à 2 phrases en français, uniquement à partir de la phrase choisie. N'invente rien.
+  des auteurs SUR LEUR PROPRE ÉTUDE ; évite le contexte général et les phrases de méthode.
+- Une phrase qui résume un AUTRE travail (titre d'article cité, « previous studies showed… »)
+  n'est pas une preuve de cet article.
+- Si AUCUNE phrase ne répond à la question, réponds sentence_id = 0 : c'est préférable à une
+  phrase hors sujet.
+- answer : 1 à 2 phrases en français, fidèles à la phrase choisie : garde les chiffres exacts,
+  n'ajoute ni comparaison, ni généralisation, ni interprétation (« biais », « amélioration »…)
+  que la phrase ne contient pas.
 Réponds par sentence_id (un entier) et answer."""
 
 
