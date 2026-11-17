@@ -80,3 +80,29 @@ def test_contexte_sans_phrase_exploitable():
     context, _ = _context("Too short. Nope.")
     proposal = build_sentence_extractor(FakeModel(SentencePick(sentence_id=1)))("q", context)
     assert proposal.supporting_quote == ""
+
+
+from slrresearch.rag.sentence_extractor import looks_like_citation, trim_noise
+
+
+def test_entrees_de_bibliographie_et_rubriques_ecartees():
+    assert looks_like_citation("Matsui, K. et al. Human-Comparable Sensitivity of Large Language Models in Screening.")
+    assert looks_like_citation("Cohen AM, Hersh WR, Peterson K, Yen PY. Reducing workload in systematic review preparation.")
+    assert looks_like_citation("Keywords: systematic reviews; title and abstract screening; large language models.")
+    assert not looks_like_citation("Sensitivity reached 0.97 and specificity was 0.41 according to Smith et al. 2023 in the pilot.")
+    assert not looks_like_citation("GPT-4o, GPT-4T, and Claude3-Opus achieved the highest accuracies (97% to 98%).")
+
+
+def test_bruit_en_tete_de_phrase_retire():
+    assert trim_noise("13 - 1 5 Errors also occur: eligible studies were excluded.") == "Errors also occur: eligible studies were excluded."
+    assert trim_noise("5 Conclusions The use of LLMs is promising.") == "The use of LLMs is promising."
+    assert trim_noise("Results were similar across datasets.") == "Results were similar across datasets."
+
+
+def test_phrase_nettoyee_reste_verifiable():
+    page = "calibrated poorly. 13 - 1 5 Errors also occur: eligible studies were excluded under some screening conditions with GPT-5."
+    context, chunks = _context(page)
+    candidates = candidate_sentences(context)
+    assert candidates[0].text.startswith("Errors also occur")
+    model = FakeModel(SentencePick(sentence_id=1, answer="Erreurs."))
+    assert verify_evidence(build_sentence_extractor(model)("q", context), chunks).status == "verified"

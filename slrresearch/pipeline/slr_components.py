@@ -24,6 +24,7 @@ from slrresearch.rag.rag_models import ProposedEvidence
 from slrresearch.rag.rag_pipeline import build_llm_extractor, tokenize
 from slrresearch.rag.sentence_extractor import build_sentence_extractor
 from slrresearch.search.real_tools import build_real_registry
+from slrresearch.quality.quality_agent import build_llm_judge
 from slrresearch.pipeline.slr_pipeline import (
     ScriptedArbiter,
     SLRComponents,
@@ -147,6 +148,7 @@ def build_live_components(
     llm_planner: bool = True,
     derive_concepts: bool = True,
     extractor_mode: str = "sentence",
+    llm_judge: bool = True,
 ) -> SLRComponents:
     settings = settings or Settings()
     model = JsonFallbackModel(build_model(settings))
@@ -165,6 +167,7 @@ def build_live_components(
         facet_provider=build_llm_facet_provider(model),
         decider=hybrid_decider(build_llm_decider(model)),
         use_llm_planner=llm_planner,
+        quality_judge=build_llm_judge(model) if llm_judge else None,
         derive_concepts=derive_concepts,
         mode="live",
         fixture=False,

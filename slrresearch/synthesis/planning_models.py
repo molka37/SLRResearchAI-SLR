@@ -2,23 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-
-class EvidenceItem(BaseModel):
-    id: str
-    rq_id: str
-    paper_id: str
-    research_question: str = ""
-    paper_title: str = ""
-    year: int = 0
-    study_design: str = ""
-    sample: str = ""
-    models: list[str] = Field(default_factory=list)
-    finding: str = ""
-    text: str
-    limitation: str = ""
-    source_url: str = ""
-    facets: list[str]
-    page: int = Field(ge=1)
+from slrresearch.core.evidence import EvidenceItem  # noqa: F401  (réexport, contrat partagé)
 
 
 class PlanStep(BaseModel):

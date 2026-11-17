@@ -25,6 +25,15 @@ def rebuild_openalex_abstract(index: dict | None) -> str:
     return " ".join(word for _, word in sorted(positions))
 
 
+def crossref_year(item: dict) -> int | None:
+    """Année de publication Crossref (« issued », sinon version imprimée / en ligne / dépôt)."""
+    for key in ("issued", "published", "published-print", "published-online", "posted", "created"):
+        parts = (item.get(key) or {}).get("date-parts") or [[None]]
+        if parts and parts[0] and isinstance(parts[0][0], int):
+            return parts[0][0]
+    return None
+
+
 @dataclass(frozen=True)
 class SearchTool:
     name: str
@@ -95,6 +104,7 @@ def openalex_search(query: str, limit: int) -> list[dict]:
                 or item["id"]
             ),
             "open_access": bool((item.get("open_access") or {}).get("is_oa")),
+            "year": item.get("publication_year"),
         }
         for item in data.get("results", [])
     ]
@@ -116,6 +126,7 @@ def crossref_search(query: str, limit: int) -> list[dict]:
             "doi": item.get("DOI", "") or "",
             "url": item.get("URL", "") or "",
             "open_access": bool(item.get("license")),
+            "year": crossref_year(item),
         }
         for item in items
     ]

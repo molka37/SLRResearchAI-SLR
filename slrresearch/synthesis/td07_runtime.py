@@ -85,11 +85,13 @@ def build_report_markdown(execution: ExecutionResult, evidence: list[EvidenceIte
         for evidence_id in step.evidence_ids:
             item = evidence_by_id[evidence_id]
             paper_id = item.paper_id
+            year = f" ({item.year})" if item.year else ""
             lines.extend([
-                f"- **{item.paper_title}** — `{paper_id}`, page {item.page}, preuve `{item.id}`",
+                f"- **{item.paper_title}**{year} — `{paper_id}`, page {item.page}, preuve `{item.id}`",
                 f"  - Donnée extraite : {item.text}",
-                f"  - Limite : {item.limitation}",
             ])
+            if item.limitation:
+                lines.append(f"  - Limite : {item.limitation}")
         lines.append("")
     if execution.status == "completed":
         mode_by_rq = {step.rq_id: step.mode for step in execution.plan.steps}

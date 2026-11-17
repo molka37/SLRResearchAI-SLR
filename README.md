@@ -1,7 +1,8 @@
 # SLRResearchAI — revue systématique assistée par agents LLM
 
-Chaîne complète **TD01 → TD07** : sujet → questions/requêtes → recherche (agent ReAct)
-→ screening (règles + LLM + humain) → PDF → RAG agentique → plan-and-execute → rapport SLR.
+Chaîne complète **TD01 → TD08** : sujet → questions/requêtes → recherche (agent ReAct)
+→ screening (règles + LLM + humain) → PDF → RAG agentique → plan-and-execute → contrôle qualité
+multi-agent (QualityAgent + superviseur) → rapport SLR.
 
 ## Démarrage
 
@@ -10,7 +11,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env            # puis renseigner GROQ_API_KEY si provider=groq
 
-pytest -q                                              # 89 tests
+pytest -q                                              # 134 tests
 python run_slr.py --offline                            # rejoue les artefacts du cours (sans LLM/réseau)
 python run_slr.py --live --topic "Mon sujet" --interactive   # LLM + API + PDF réels
 ```
@@ -27,8 +28,8 @@ seul `pipeline/` les connaît tous et fait les adaptateurs de handoff.
 ├── run_slr.py                  # CLI principale (--offline / --live)
 │
 ├── slrresearch/
-│   ├── core/                   # configuration, fabrique LLM / embeddings
-│   │   └── config.py
+│   ├── core/                   # configuration, fabrique LLM / embeddings, contrat EvidenceItem
+│   │   └── config.py  llm.py  evidence.py
 │   ├── protocol/               # TD01-02 — questions de recherche + plan de recherche
 │   │   ├── research_questions.py   search_plan.py   handoff.py
 │   ├── search/                 # TD03 — agent ReAct contrôlé + outils bibliographiques
@@ -43,8 +44,11 @@ seul `pipeline/` les connaît tous et fait les adaptateurs de handoff.
 │   │   └── agentic_rag.py  agentic_rag_models.py  agentic_rag_runtime.py  agentic_rag_artifacts.py
 │   ├── synthesis/              # TD07 — plan → validation → exécution → replanning
 │   │   └── planning_models.py  plan_and_execute.py  td07_runtime.py
+│   ├── quality/                # TD08 — QualityAgent, juge LLM, handoffs, pipeline fixe / superviseur
+│   │   └── quality_models.py  quality_agent.py  orchestrator.py  td08_runtime.py
 │   └── pipeline/               # orchestrateur : enchaîne tout, produit le rapport
 │       ├── slr_pipeline.py     # étapes, handoffs, rapport
+│       ├── slr_quality.py      # adaptateur TD07 → TD08 (artefact d'écriture, Writer de réparation)
 │       └── slr_components.py   # composants live (LLM/API/PDF) et offline (déterministes)
 │
 ├── data/course_artifacts/      # artefacts du cours (entrées du mode offline et des tests)
@@ -66,7 +70,8 @@ run_slr.py
           ├──► screening
           ├──► documents
           ├──► rag
-          └──► synthesis
+          ├──► synthesis
+          └──► quality
 ```
 
 Règle : un paquet métier n'importe jamais `pipeline/` ni un autre paquet métier.
