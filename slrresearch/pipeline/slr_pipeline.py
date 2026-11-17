@@ -817,8 +817,8 @@ def evidence_stage(
                     paper_id=doc.paper_id,
                     research_question=rq.question,
                     paper_title=doc.title,
-                    finding=verified.answer,
-                    text=verified.supporting_quote,
+                    # Un petit modèle peut répondre « 1 » : on garde alors la citation exacte.
+                    finding=verified.answer if len(verified.answer.split()) >= 4 else verified.supporting_quote,                    text=verified.supporting_quote,
                     year=(paper_years or {}).get(doc.paper_id) or 0,
                     source="abstract" if doc.paper_id in (abstract_only or set()) else "fulltext",
                     source_url=(paper_urls or {}).get(doc.paper_id, ""),
