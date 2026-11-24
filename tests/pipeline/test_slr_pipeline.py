@@ -314,3 +314,12 @@ def test_chaine_sarrete_si_questions_invalides(tmp_path):
     _, result = offline_run(tmp_path, model=bad)
     assert result.halted_at == "TD01-02 questions"
     assert bad.calls == 2  # génération + un seul repair, jamais plus : la borne du TD02 est conservée
+
+
+def test_screening_parallele_meme_resultat_que_sequentiel():
+    papers = [paper(f"P{i}", "LLM screening", "About screening.") for i in range(12)]
+    sequential = screening_stage(papers, "sujet", INCLUDE, EXCLUDE, llm_model=FakeScreeningLLM({}), max_workers=1)
+    parallel = screening_stage(papers, "sujet", INCLUDE, EXCLUDE, llm_model=FakeScreeningLLM({}), max_workers=6)
+    assert parallel.stats == sequential.stats
+    assert [r.paper_id for r in parallel.records] == [r.paper_id for r in sequential.records]
+    assert [r.final_decision for r in parallel.records] == [r.final_decision for r in sequential.records]

@@ -12,6 +12,7 @@ Rien n'est codé en dur : tout est injecté via ``SLRComponents``.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import html
 import json
@@ -384,6 +385,25 @@ class ScreeningOutcome:
     stats: dict
 
 
+def _screen_all_with_llm(llm_model, papers, topic, include_terms, exclude_terms, max_workers: int) -> dict:
+    """Screening LLM de tous les articles, en parallèle. `{paper_id: décision}` ; échec → absent."""
+    if llm_model is None or not papers:
+        return {}
+
+    def one(paper):
+        try:
+            return paper.id, screen_with_llm(llm_model, paper, topic, include_terms, exclude_terms)
+        except Exception:  # noqa: BLE001 - l'échec est compté par l'appelant
+            return paper.id, None
+
+    if max_workers <= 1:
+        pairs = [one(paper) for paper in papers]
+    else:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            pairs = list(pool.map(one, papers))
+    return {pid: decision for pid, decision in pairs if decision is not None}
+
+
 def screening_stage(
     papers: list[ArtifactPaper],
     topic: str,
@@ -393,6 +413,7 @@ def screening_stage(
     llm_model=None,
     arbiter: Arbiter = pending_arbiter,
     human_threshold: float = 0.80,
+    max_workers: int = 4,
 ) -> ScreeningOutcome:
     deterministic = {
         d.paper_id: d
@@ -401,18 +422,21 @@ def screening_stage(
     records: list[ScreeningRecord] = []
     pending: list[dict] = []
     agree = disagree = llm_errors = 0
+    # Les appels LLM (lents, indépendants) sont lancés en parallèle ; l'arbitrage humain,
+    # lui, reste séquentiel et dans l'ordre des articles.
+    llm_results = _screen_all_with_llm(llm_model, papers, topic, include_terms, exclude_terms, max_workers)
     for paper in papers:
         a = deterministic[paper.id]
         b: LLMScreeningDecision | None = None
         comparison: ComparisonResult | None = None
         if llm_model is not None:
-            try:
-                b = screen_with_llm(llm_model, paper, topic, include_terms, exclude_terms)
+            b = llm_results.get(paper.id)
+            if b is None:  # appel réseau/LLM en échec : cas humain, pas un arrêt
+                llm_errors += 1
+            else:
                 comparison = compare_decisions(a, b)
                 agree += comparison.agreement
                 disagree += not comparison.agreement
-            except Exception:  # appel réseau/LLM : l'échec devient un cas humain, pas un arrêt
-                llm_errors += 1
         if comparison is not None:
             needs_human = comparison.needs_human_review
         else:  # pas de B, ou B en erreur : on ne décide jamais automatiquement sur A seul si B était attendu

@@ -15,6 +15,8 @@ import json
 import re
 import sys
 
+from slrresearch.core.retry import call_with_retry
+
 
 def _extract_json(text: str) -> dict:
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.I)
@@ -32,7 +34,7 @@ class _StructuredWithFallback:
 
     def invoke(self, prompt, *args, **kwargs):
         try:
-            return self._structured.invoke(prompt, *args, **kwargs)
+            return call_with_retry(lambda: self._structured.invoke(prompt, *args, **kwargs))
         except Exception as exc:  # noqa: BLE001 - tool_use_failed, 400, sortie invalide…
             print(
                 f"[llm] sortie structurée refusée pour {self._schema.__name__} "
@@ -44,7 +46,7 @@ class _StructuredWithFallback:
                 f"conforme à ce schéma :\n{json.dumps(self._schema.model_json_schema(), ensure_ascii=False)}"
             )
             fallback = prompt + hint if isinstance(prompt, str) else [*prompt, ("human", hint)]
-            raw = self._model.invoke(fallback)
+            raw = call_with_retry(lambda: self._model.invoke(fallback))
             return self._schema.model_validate(_extract_json(str(raw.content)))
 
 
@@ -58,7 +60,7 @@ class JsonFallbackModel:
         return _StructuredWithFallback(self._model, schema)
 
     def invoke(self, *args, **kwargs):
-        return self._model.invoke(*args, **kwargs)
+        return call_with_retry(lambda: self._model.invoke(*args, **kwargs))
 
     def __getattr__(self, name):
         return getattr(self._model, name)

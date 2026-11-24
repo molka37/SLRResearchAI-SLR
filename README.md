@@ -11,7 +11,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env            # puis renseigner GROQ_API_KEY si provider=groq
 
-pytest -q                                              # 141 tests
+pytest -q                                              # 148 tests
 python run_slr.py --offline                            # rejoue les artefacts du cours (sans LLM/réseau)
 python run_slr.py --live --topic "Mon sujet" --interactive   # LLM + API + PDF réels
 ```
@@ -76,6 +76,13 @@ run_slr.py
 
 Règle : un paquet métier n'importe jamais `pipeline/` ni un autre paquet métier.
 Pour ajouter une étape, créer un sous-paquet et la brancher dans `pipeline/slr_pipeline.py`.
+
+## Fiabilité et performance LLM
+
+- `core/retry.py` : nouvelles tentatives avec backoff exponentiel + jitter sur 429 / 5xx / timeouts
+  (en-tête `Retry-After` respecté). Appliqué à tous les appels du modèle via `JsonFallbackModel`.
+- Screening LLM exécuté en parallèle (`screening_stage(..., max_workers=4)`) ; l'arbitrage humain
+  reste séquentiel. Mettre `max_workers=1` pour revenir au mode séquentiel.
 
 ## Limites
 
