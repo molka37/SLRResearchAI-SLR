@@ -11,7 +11,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env            # puis renseigner GROQ_API_KEY si provider=groq
 
-pytest -q                                              # 148 tests
+pytest -q                                              # 159 tests
 python run_slr.py --offline                            # rejoue les artefacts du cours (sans LLM/réseau)
 python run_slr.py --live --topic "Mon sujet" --interactive   # LLM + API + PDF réels
 ```
@@ -83,6 +83,13 @@ Pour ajouter une étape, créer un sous-paquet et la brancher dans `pipeline/slr
   (en-tête `Retry-After` respecté). Appliqué à tous les appels du modèle via `JsonFallbackModel`.
 - Screening LLM exécuté en parallèle (`screening_stage(..., max_workers=4)`) ; l'arbitrage humain
   reste séquentiel. Mettre `max_workers=1` pour revenir au mode séquentiel.
+
+## Cache des appels LLM
+
+- `core/cache.py` : cache disque (`.cache/llm/`, ignoré par git) des réponses LLM, clé = modèle + schéma + prompt exact.
+  Seules les réponses réussies sont stockées ; un relancement après un plantage ne repaie pas les appels déjà faits.
+- Actif par défaut en `--live` ; `--no-cache` le désactive, `--cache-dir` change le dossier.
+  Supprimer `.cache/llm/` pour repartir de zéro. Le bilan « Cache LLM : N relues, M appels » s'affiche en fin de run.
 
 ## Limites
 

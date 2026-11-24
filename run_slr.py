@@ -29,6 +29,8 @@ def parse_args():
     parser.add_argument("--course-queries", action="store_true", help="live : garde les termes de recherche du TD02 (sujet du cours) au lieu de les dériver du sujet")
     parser.add_argument("--no-llm-planner", action="store_true", help="live : planner déterministe")
     parser.add_argument("--no-llm-judge", action="store_true", help="live : TD08 sans juge LLM (règles seules)")
+    parser.add_argument("--no-cache", action="store_true", help="live : désactive le cache disque des réponses LLM")
+    parser.add_argument("--cache-dir", type=Path, default=ROOT / ".cache" / "llm", help="live : dossier du cache LLM")
     return parser.parse_args()
 
 
@@ -43,6 +45,7 @@ def main():
             llm_planner=not args.no_llm_planner,
             derive_concepts=not args.course_queries,
             llm_judge=not args.no_llm_judge,
+            cache_dir=None if args.no_cache else args.cache_dir,
         )
     kwargs = {}
     if args.include_terms is not None:
@@ -58,6 +61,9 @@ def main():
         print(f" - {stage['stage']}: {stage['status']}")
     print(f"Flux : {result.flow}")
     print(f"Rapport : {result.report_path}")
+    cache = getattr(components.model, "cache", None)
+    if cache is not None:
+        print(f"Cache LLM : {cache.summary()}")
 
 
 if __name__ == "__main__":

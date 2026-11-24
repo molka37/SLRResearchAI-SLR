@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 from slrresearch.rag.agentic_rag import build_llm_decider
 from slrresearch.core.config import Settings, build_embeddings, build_model
+from slrresearch.core.cache import DiskCache
 from slrresearch.core.llm import JsonFallbackModel
 from slrresearch.documents.pdf_loader import extract_pdf_pages  # noqa: F401  (réexporté pour les tests)
 from slrresearch.search.policies import LLMDecisionPolicy
@@ -150,9 +151,10 @@ def build_live_components(
     derive_concepts: bool = True,
     extractor_mode: str = "sentence",
     llm_judge: bool = True,
+    cache_dir: Path | None = None,
 ) -> SLRComponents:
     settings = settings or Settings()
-    model = JsonFallbackModel(build_model(settings))
+    model = JsonFallbackModel(build_model(settings), cache=DiskCache(cache_dir) if cache_dir else None)
     # « sentence » : le LLM choisit un numéro de phrase (citation toujours exacte).
     # « quote » : ancien mode, le LLM recopie la phrase (échoue souvent avec un petit modèle).
     extractor = build_sentence_extractor(model) if extractor_mode == "sentence" else build_llm_extractor(model)

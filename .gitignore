@@ -7,3 +7,4 @@ __pycache__/
 runs/
 data/course_artifacts/agentic_rag_result.json
 data/course_artifacts/agentic_result_*.json
+.cache/

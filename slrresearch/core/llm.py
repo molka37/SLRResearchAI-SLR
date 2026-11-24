@@ -15,6 +15,9 @@ import json
 import re
 import sys
 
+from types import SimpleNamespace
+
+from slrresearch.core.cache import DiskCache, prompt_to_text
 from slrresearch.core.retry import call_with_retry
 
 
@@ -26,13 +29,36 @@ def _extract_json(text: str) -> dict:
     return json.loads(cleaned[start : end + 1])
 
 
+def _model_id(model) -> str:
+    return str(getattr(model, "model_name", None) or getattr(model, "model", None) or type(model).__name__)
+
+
 class _StructuredWithFallback:
-    def __init__(self, model, schema):
+    def __init__(self, model, schema, cache: DiskCache | None = None):
         self._model = model
         self._schema = schema
+        self._cache = cache
         self._structured = model.with_structured_output(schema)
 
     def invoke(self, prompt, *args, **kwargs):
+        if self._cache is None or args or kwargs:
+            return self._compute(prompt, *args, **kwargs)
+        key = self._cache.key(
+            "structured", _model_id(self._model), self._schema.__name__,
+            json.dumps(self._schema.model_json_schema(), sort_keys=True), prompt_to_text(prompt),
+        )
+        cached = self._cache.get(key)
+        if cached is not None:
+            try:
+                return self._schema.model_validate_json(cached)
+            except ValueError:
+                pass  # entrée périmée (schéma modifié) : on recalcule
+        result = self._compute(prompt)
+        if hasattr(result, "model_dump_json"):
+            self._cache.set(key, result.model_dump_json())
+        return result
+
+    def _compute(self, prompt, *args, **kwargs):
         try:
             return call_with_retry(lambda: self._structured.invoke(prompt, *args, **kwargs))
         except Exception as exc:  # noqa: BLE001 - tool_use_failed, 400, sortie invalide…
@@ -51,16 +77,29 @@ class _StructuredWithFallback:
 
 
 class JsonFallbackModel:
-    """Délègue tout au modèle d'origine, sauf `with_structured_output`."""
+    """Délègue tout au modèle d'origine, sauf `with_structured_output` (repli JSON) et `invoke`
+    (retry + cache disque optionnel)."""
 
-    def __init__(self, model):
+    def __init__(self, model, cache: DiskCache | None = None):
         self._model = model
+        self.cache = cache
 
     def with_structured_output(self, schema):
-        return _StructuredWithFallback(self._model, schema)
+        return _StructuredWithFallback(self._model, schema, self.cache)
 
     def invoke(self, *args, **kwargs):
-        return call_with_retry(lambda: self._model.invoke(*args, **kwargs))
+        if self.cache is None or len(args) != 1 or kwargs:
+            return call_with_retry(lambda: self._model.invoke(*args, **kwargs))
+        key = self.cache.key("invoke", _model_id(self._model), prompt_to_text(args[0]))
+        cached = self.cache.get(key)
+        if cached is not None:
+            return SimpleNamespace(content=cached)
+        response = call_with_retry(lambda: self._model.invoke(*args))
+        if isinstance(getattr(response, "content", None), str):
+            self.cache.set(key, response.content)
+        return response
 
     def __getattr__(self, name):
+        if name in ("_model", "cache"):  # évite une récursion si l'objet n'est pas initialisé
+            raise AttributeError(name)
         return getattr(self._model, name)
