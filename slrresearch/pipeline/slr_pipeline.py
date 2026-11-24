@@ -61,6 +61,9 @@ from slrresearch.screening.screening_agent import ScreeningAgent, ScreeningDecis
 from slrresearch.protocol.search_plan import SEARCH_CONCEPTS, build_few_shot_prompt, build_queries, run_controlled_workflow
 from slrresearch.synthesis.td07_runtime import build_report_markdown
 from slrresearch.pipeline.slr_quality import quality_report_markdown, quality_stage, validated_execution
+from slrresearch.reporting.agreement import cohen_kappa, interpret_kappa
+from slrresearch.reporting.prisma import build_prisma_svg
+from slrresearch.reporting.references import write_reference_exports
 
 
 class HumanReviewRequired(RuntimeError):
@@ -422,6 +425,8 @@ def screening_stage(
     records: list[ScreeningRecord] = []
     pending: list[dict] = []
     agree = disagree = llm_errors = 0
+    labels_a: list[str] = []
+    labels_b: list[str] = []
     # Les appels LLM (lents, indépendants) sont lancés en parallèle ; l'arbitrage humain,
     # lui, reste séquentiel et dans l'ordre des articles.
     llm_results = _screen_all_with_llm(llm_model, papers, topic, include_terms, exclude_terms, max_workers)
@@ -435,6 +440,8 @@ def screening_stage(
                 llm_errors += 1
             else:
                 comparison = compare_decisions(a, b)
+                labels_a.append(a.decision)
+                labels_b.append(b.decision)
                 agree += comparison.agreement
                 disagree += not comparison.agreement
         if comparison is not None:
@@ -466,6 +473,8 @@ def screening_stage(
         "excluded": sum(r.final_decision == "exclude" for r in records),
         "ab_agreement": agree,
         "ab_disagreement": disagree,
+        "ab_kappa": None if (k := cohen_kappa(labels_a, labels_b)) is None else round(k, 3),
+        "ab_kappa_n": len(labels_a),
         "llm_errors": llm_errors,
         "llm_used": llm_model is not None,
     }
@@ -1001,6 +1010,18 @@ def _write_json(path: Path, payload) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def _write_exports(ctx: dict, flow: dict, workdir: Path, artifacts: Path) -> None:
+    """Exports de références (BibTeX/RIS/CSV) et diagramme PRISMA ; appelé même si le pipeline s'arrête tôt."""
+    search, screening = ctx.get("search"), ctx.get("screening")
+    if search is not None:
+        records = screening.records if screening is not None else []
+        ctx["exports"] = write_reference_exports(search.papers, records, workdir / "exports")
+    svg = build_prisma_svg(flow)
+    if svg:
+        (workdir / "prisma_flow.svg").write_text(svg, encoding="utf-8")
+        ctx["prisma"] = "prisma_flow.svg"
+
+
 def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     artifacts = config.workdir / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -1013,6 +1034,7 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
 
     def finish(halted_at: str | None, synthesis=None, evidence=None) -> SLRResult:
         ctx["halted_at"] = halted_at
+        _write_exports(ctx, flow, config.workdir, artifacts)
         report = build_slr_report(ctx, flow, stages, synthesis, evidence or [])
         report_path = config.workdir / "slr_report.md"
         report_path.write_text(report, encoding="utf-8")
@@ -1209,12 +1231,19 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
             ("Couples (RQ, étude) sans phrase pertinente (abstention)", flow.get("evidence_abstained")),
         ]
         lines += [f"| {label} | {value} |" for label, value in rows if value is not None]
+        if ctx.get("prisma"):
+            lines += ["", f"![Diagramme de flux PRISMA 2020]({ctx['prisma']})"]
         screening = ctx.get("screening")
         if screening:
             s = screening.stats
             lines += ["", f"Décisions automatiques : {s['automatic']} ; humaines : {s['human']} ; en attente : {s['pending']}."]
             if s["llm_used"]:
                 lines.append(f"Accords A/B : {s['ab_agreement']} ; désaccords : {s['ab_disagreement']} ; erreurs LLM : {s['llm_errors']}.")
+                kappa = s.get("ab_kappa")
+                if kappa is None:
+                    lines.append("Kappa de Cohen A/B : non défini (échantillon trop petit ou une seule catégorie utilisée).")
+                else:
+                    lines.append(f"Kappa de Cohen A/B : **{kappa:.2f}** ({interpret_kappa(kappa)}, n = {s['ab_kappa_n']}). Les deux évaluateurs sont un jeu de règles et un LLM, pas deux humains indépendants.")
             else:
                 lines.append("Le screening LLM (B) n'a pas été exécuté : seules les règles (A) et l'humain ont décidé.")
             if screening.pending:
@@ -1272,4 +1301,16 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
         "", "## 8. Traçabilité", "",
         "Artefacts produits dans `artifacts/` : `search_plan.json`, `search_results.json`, `screening_decisions.json`, `human_review_queue.json`, `document_manifest.json`, `extracted_pages.json`, `slr_evidence.json`, `td07_writing_artifact.json`, `td08_quality.json`, `slr_run.json`.",
     ]
+    exports = ctx.get("exports")
+    if exports:
+        diag = exports["diagnostic"]
+        lines += [
+            "",
+            "Références exportées dans `exports/` (BibTeX, RIS, CSV ; `references_all.*` = tous les articles, `references_included.*` = retenus) : "
+            f"{diag['total']} article(s), dont {diag['with_doi']} avec DOI, {diag['with_abstract']} avec résumé, {exports['included']} retenu(s).",
+        ]
+        if diag["duplicate_dois"]:
+            lines.append("DOI en doublon restants : " + ", ".join(f"`{d}`" for d in diag["duplicate_dois"]) + ".")
+    if ctx.get("prisma"):
+        lines += ["", f"Diagramme de flux PRISMA 2020 : `{ctx['prisma']}`."]
     return "\n".join(lines) + "\n"

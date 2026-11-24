@@ -61,6 +61,10 @@ def main():
         print(f" - {stage['stage']}: {stage['status']}")
     print(f"Flux : {result.flow}")
     print(f"Rapport : {result.report_path}")
+    if (args.workdir / "exports").exists():
+        print(f"Références (BibTeX/RIS/CSV) : {args.workdir / 'exports'}")
+    if (args.workdir / "prisma_flow.svg").exists():
+        print(f"Diagramme PRISMA : {args.workdir / 'prisma_flow.svg'}")
     cache = getattr(components.model, "cache", None)
     if cache is not None:
         print(f"Cache LLM : {cache.summary()}")

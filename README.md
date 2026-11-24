@@ -11,12 +11,13 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env            # puis renseigner GROQ_API_KEY si provider=groq
 
-pytest -q                                              # 159 tests
+pytest -q                                              # 179 tests
 python run_slr.py --offline                            # rejoue les artefacts du cours (sans LLM/réseau)
 python run_slr.py --live --topic "Mon sujet" --interactive   # LLM + API + PDF réels
 ```
 
-Sorties : `runs/latest/slr_report.md` + `runs/latest/artifacts/*.json` (un artefact par étape).
+Sorties : `runs/latest/slr_report.md` + `runs/latest/artifacts/*.json` (un artefact par étape)
++ `runs/latest/exports/` (références BibTeX/RIS/CSV) + `runs/latest/prisma_flow.svg` (diagramme PRISMA 2020).
 
 ## Architecture
 
@@ -29,7 +30,9 @@ seul `pipeline/` les connaît tous et fait les adaptateurs de handoff.
 │
 ├── slrresearch/
 │   ├── core/                   # configuration, fabrique LLM / embeddings, contrat EvidenceItem
-│   │   └── config.py  llm.py  evidence.py
+│   │   └── config.py  llm.py  evidence.py  retry.py  cache.py
+│   ├── reporting/              # livrables : exports de références, diagramme PRISMA, kappa de Cohen
+│   │   └── references.py  prisma.py  agreement.py
 │   ├── protocol/               # TD01-02 — questions de recherche + plan de recherche
 │   │   ├── research_questions.py   search_plan.py   handoff.py
 │   ├── search/                 # TD03 — agent ReAct contrôlé + outils bibliographiques
@@ -90,6 +93,19 @@ Pour ajouter une étape, créer un sous-paquet et la brancher dans `pipeline/slr
   Seules les réponses réussies sont stockées ; un relancement après un plantage ne repaie pas les appels déjà faits.
 - Actif par défaut en `--live` ; `--no-cache` le désactive, `--cache-dir` change le dossier.
   Supprimer `.cache/llm/` pour repartir de zéro. Le bilan « Cache LLM : N relues, M appels » s'affiche en fin de run.
+
+## Exports de références, PRISMA et accord inter-évaluateurs
+
+- `reporting/references.py` : exporte les articles en **BibTeX**, **RIS** et **CSV** dans `runs/latest/exports/`
+  (`references_all.*` = tous les articles trouvés ; `references_included.*` = retenus au screening). Le CSV contient la
+  décision de screening, qui l'a prise et pourquoi. DOI normalisés (minuscules, sans `https://doi.org/`), clés BibTeX
+  uniques, caractères spéciaux échappés. Le rapport donne un diagnostic (DOI, résumés, doublons de DOI restants).
+  Le type de publication réel n'étant pas fourni par les API, les entrées BibTeX sont de type `@misc` (RIS : `GEN`).
+- `reporting/prisma.py` : diagramme de flux **PRISMA 2020** en SVG (`prisma_flow.svg`), généré à partir des nombres du
+  flux du pipeline et référencé dans le rapport. Une boîte dont le nombre est inconnu est omise, jamais inventée.
+- `reporting/agreement.py` : **kappa de Cohen** entre le screening A (règles) et B (LLM), ajouté à `screening.stats`
+  (`ab_kappa`, `ab_kappa_n`) et au rapport, avec l'interprétation de Landis & Koch. `None` si non défini (une seule
+  catégorie, échantillon vide). Attention : A et B ne sont pas deux évaluateurs humains indépendants.
 
 ## Limites
 
