@@ -30,7 +30,7 @@ Sorties dans `runs/latest/` : `slr_report.md` + `artifacts/*.json` (un artefact 
 | Fichier | Rôle |
 |---|---|
 | `slrresearch/pipeline/slr_pipeline.py` | étapes, adaptateurs de handoff, rapport |
-| `slrresearch/pipeline/slr_components.py` | composants `live` (Groq/Ollama, API, PDF) et `offline` (déterministes) |
+| `slrresearch/pipeline/slr_components.py` | composants `live` (Groq, API, PDF, embeddings locaux) et `offline` (déterministes) |
 | `run_slr.py` | ligne de commande |
 | `tests/pipeline/test_slr_pipeline.py` | tests des handoffs et de la chaîne |
 
@@ -44,7 +44,7 @@ Seul fichier du prof modifié : `plan_and_execute.py`, uniquement aux emplacemen
 4. **TD04 → TD05** : décisions → `screening_decisions.json` ; un cas sans arbitre reste *en attente* et **n'entre pas** dans la synthèse.
 5. **PDF → manifeste** : statuts `downloaded / manual_required / unavailable`.
 6. **TD05-06 → TD07** : preuves vérifiées → `EvidenceItem` (les facettes couvertes alimentent le replanning).
-7. **TD07 → TD08** (`pipeline/slr_quality.py`) : la synthèse devient `td07_writing_artifact.json`
+7. **TD07 → TD08** (`pipeline/slr_quality.py`) : la synthèse devient `synthesis_note.json`
    (`sections` par RQ + une `claim` par preuve, avec la citation exacte pour le juge). Le superviseur
    `full_supervisor_run` rejoue Search → Screening → RAG → Writing → Quality avec les artefacts réels,
    puis route la réparation selon `repair_target` :

@@ -275,11 +275,11 @@ def quality_stage(
 
 
 def quality_report_markdown(outcome: QualityOutcome) -> list[str]:
-    """Section du rapport final consacrée au TD08."""
+    """Section du rapport final consacrée au contrôle qualité."""
     result = outcome.result
     final = result.state.quality
     lines = [
-        "## 6. Contrôle qualité multi-agent (TD08)", "",
+        "## 6. Contrôle qualité", "",
         f"Statut de l'orchestration : `{result.status}` ; verdict final : `{final.verdict}` (score {final.score:.2f}).", "",
         "Parcours des agents : `" + " ; ".join(result.transitions) + "`.", "",
         "| Évaluation | Verdict | Score | Couverture RQ | Citations valides | Fidélité | Appels LLM | Cible de réparation |",

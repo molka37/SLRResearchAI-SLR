@@ -8,7 +8,7 @@ from .quality_models import SharedState
 
 def load_td08_artifacts(root: Path) -> tuple[list[EvidenceItem], set[str], dict, dict]:
     evidence_payload = json.loads((root / "artifacts" / "td06_evidence.json").read_text(encoding="utf-8"))
-    writing_payload = json.loads((root / "artifacts" / "td07_writing_artifact.json").read_text(encoding="utf-8"))
+    writing_payload = json.loads((root / "artifacts" / "synthesis_note.json").read_text(encoding="utf-8"))
     evidence = [EvidenceItem.model_validate(item) for item in evidence_payload["evidence"]]
     return evidence, set(evidence_payload["required_rqs"]), writing_payload["draft_report"], writing_payload["repaired_report"]
 

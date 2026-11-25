@@ -134,3 +134,65 @@ def test_todo_6_replanning_revalide_et_termine_sans_inventer_preuve():
     assert {citation for section in result.sections for citation in section.citations} <= {
         item.paper_id for item in EVIDENCE
     }
+
+
+# --- plans LLM invalides : réparation puis repli (échec constaté en usage réel) -------------------
+
+
+class FixedPlanStructured:
+    def __init__(self, plan):
+        self.plan = plan
+
+    def invoke(self, prompt):
+        return self.plan
+
+
+class FixedPlanModel:
+    """Renvoie toujours le même plan (stratégie « direct » : un seul appel structuré)."""
+
+    def __init__(self, plan):
+        self.plan = plan
+
+    def with_structured_output(self, schema):
+        return FixedPlanStructured(self.plan)
+
+
+def bad_dependency_plan(strategy="direct"):
+    plan = controlled_planner(strategy, OBJECTIVE, EVIDENCE)
+    first, *rest = plan.steps
+    steps = [first.model_copy(update={"depends_on": [first.id, "S99"]})]  # soi-même + identifiant inconnu
+    steps += [s.model_copy(update={"depends_on": [*s.depends_on, rest[-1].id]}) for s in rest]  # étape placée plus loin
+    return plan.model_copy(update={"steps": steps})
+
+
+def test_reparation_retire_uniquement_les_dependances_invalides():
+    from slrresearch.synthesis.plan_and_execute import repair_plan_dependencies
+
+    broken = bad_dependency_plan()
+    allowed = {e.id for e in EVIDENCE}
+    with pytest.raises(ValueError):
+        validate_plan(broken, allowed, REQUIRED_RQS)
+    fixed = repair_plan_dependencies(broken)
+    validate_plan(fixed, allowed, REQUIRED_RQS)
+    assert [s.rq_id for s in fixed.steps] == [s.rq_id for s in broken.steps]  # structure intacte
+    good = direct_plan()
+    assert repair_plan_dependencies(good) == good  # un plan valide n'est pas touché
+
+
+def test_planner_llm_repare_un_plan_aux_dependances_invalides():
+    planner = build_llm_planner(FixedPlanModel(bad_dependency_plan()))
+    plan = planner("direct", OBJECTIVE, EVIDENCE)
+    validate_plan(plan, {e.id for e in EVIDENCE}, REQUIRED_RQS)
+
+
+def test_planner_resilient_bascule_sur_les_regles_quand_le_plan_llm_est_irreparable():
+    from slrresearch.pipeline.slr_pipeline import resilient_planner
+
+    unusable = direct_plan().model_copy(update={"steps": direct_plan().steps[:1]})  # RQ manquantes : non réparable
+    seen = []
+    planner = resilient_planner(
+        build_llm_planner(FixedPlanModel(unusable)), controlled_planner, lambda strategy, exc: seen.append((strategy, str(exc))),
+    )
+    plan = planner("direct", OBJECTIVE, EVIDENCE)
+    validate_plan(plan, {e.id for e in EVIDENCE}, REQUIRED_RQS)
+    assert seen and seen[0][0] == "direct" and "non couvertes" in seen[0][1]

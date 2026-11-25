@@ -1,28 +1,27 @@
 """Fabriques de composants pour l'orchestrateur : mode réel et mode hors-ligne.
 
-Mode live    : LLM Groq/Ollama (.env), vraies API scientifiques, vrais PDF.
-Mode offline : composants déterministes qui rejouent les artefacts du cours.
+Mode live    : LLM Groq, vraies API scientifiques, vrais PDF, embeddings locaux en mémoire.
+Mode offline : composants déterministes qui rejouent un jeu de données enregistré (tests, CI).
                Aucun LLM n'est appelé : le rapport l'indique explicitement.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
-import math
 import re
 from pathlib import Path
 from types import SimpleNamespace
 
 from slrresearch.rag.agentic_rag import build_llm_decider
 from slrresearch.core.config import Settings, build_embeddings, build_model
+from slrresearch.core.embeddings import HashingEmbeddings
 from slrresearch.core.cache import DiskCache
 from slrresearch.core.llm import JsonFallbackModel
 from slrresearch.documents.pdf_loader import extract_pdf_pages  # noqa: F401  (réexporté pour les tests)
 from slrresearch.search.policies import LLMDecisionPolicy
 from slrresearch.rag.rag_artifacts import SearchArtifact as ReplayArtifact
 from slrresearch.rag.rag_models import ProposedEvidence
-from slrresearch.rag.rag_pipeline import build_llm_extractor, tokenize
+from slrresearch.rag.rag_pipeline import build_llm_extractor
 from slrresearch.rag.sentence_extractor import build_sentence_extractor
 from slrresearch.search.real_tools import build_real_registry
 from slrresearch.quality.quality_agent import build_llm_judge
@@ -60,27 +59,6 @@ class OfflineChatModel:
         raise NotImplementedError("Le mode offline n'appelle aucun LLM structuré")
 
 
-class HashingEmbeddings:
-    """Embeddings déterministes (sac de mots haché) : remplace Ollama hors-ligne."""
-
-    def __init__(self, dim: int = 128):
-        self.dim = dim
-
-    def _vector(self, text: str) -> list[float]:
-        vector = [0.0] * self.dim
-        for token in tokenize(text):
-            bucket = int(hashlib.md5(token.encode()).hexdigest(), 16) % self.dim
-            vector[bucket] += 1.0
-        norm = math.sqrt(sum(v * v for v in vector)) or 1.0
-        return [v / norm for v in vector]
-
-    def embed_query(self, text: str) -> list[float]:
-        return self._vector(text)
-
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return [self._vector(text) for text in texts]
-
-
 _BLOCK = re.compile(r"\[PAPER (.+?)\] \[CHUNK (.+?)\] \[PAGE (\d+)\]\n(.*?)(?=\n\n\[PAPER |\Z)", re.S)
 
 
@@ -115,7 +93,7 @@ def replay_registry(search_results_path: Path) -> ToolRegistry:
 
 
 def build_offline_components(artifact_dir: Path) -> SLRComponents:
-    """Rejoue search_results / screening / extracted_pages fournis dans artifact_dir."""
+    """Rejoue search_results / screening / extracted_pages enregistrés dans artifact_dir."""
     pages = json.loads((artifact_dir / "extracted_pages.json").read_text(encoding="utf-8"))
     manifest = json.loads((artifact_dir / "document_manifest.json").read_text(encoding="utf-8"))
     keys = {d["paper_id"]: d["extracted_pages_key"] for d in manifest["documents"] if d.get("extracted_pages_key")}
@@ -135,7 +113,7 @@ def build_offline_components(artifact_dir: Path) -> SLRComponents:
         arbiter=ScriptedArbiter(human),
         mode="offline",
         fixture=True,
-        chunk_size=400,  # découpage d'origine du TD05 : rejoue les artefacts du cours à l'identique
+        chunk_size=400,  # découpage d'origine : rejoue le jeu enregistré à l'identique
         chunk_overlap=80,
         min_quote_words=1,
         top_k=2,

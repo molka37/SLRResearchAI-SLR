@@ -104,6 +104,18 @@ def build_planning_prompt(
     )
 
 
+def repair_plan_dependencies(plan: PlanCandidate) -> PlanCandidate:
+    """Retire les dépendances qu'un LLM invente souvent : vers soi-même, vers un identifiant inconnu ou vers une étape
+    placée plus loin. Seules les dépendances invalides sont retirées ; rien d'autre n'est modifié."""
+    seen: set[str] = set()
+    steps = []
+    for step in plan.steps:
+        kept = list(dict.fromkeys(dep for dep in step.depends_on if dep in seen and dep != step.id))
+        steps.append(step if kept == list(step.depends_on) else step.model_copy(update={"depends_on": kept}))
+        seen.add(step.id)
+    return plan.model_copy(update={"steps": steps})
+
+
 def validate_plan(
     plan: PlanCandidate, allowed_evidence_ids: set[str], required_rqs: set[str]
 ) -> None:
@@ -380,6 +392,7 @@ def build_llm_planner(model):
                     f"{prompt}\nCandidat {index}/3 : propose une organisation "
                     "différente des précédentes."
                 ).model_copy(update={"strategy": strategy})
+                candidate = repair_plan_dependencies(candidate)
                 try:
                     validate_plan(candidate, allowed, required_rqs)
                 except ValueError:
@@ -392,7 +405,7 @@ def build_llm_planner(model):
             plan = max(candidates, key=lambda pair: pair[0])[1]
             calls = 3
 
-        plan = plan.model_copy(update={"strategy": strategy, "llm_calls": calls})
+        plan = repair_plan_dependencies(plan.model_copy(update={"strategy": strategy, "llm_calls": calls}))
         validate_plan(plan, allowed, required_rqs)
         return apply_strategy_protocol(plan, strategy)
 

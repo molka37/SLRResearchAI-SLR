@@ -61,7 +61,7 @@ from slrresearch.screening.screening_agent import ScreeningAgent, ScreeningDecis
 from slrresearch.protocol.search_plan import SEARCH_CONCEPTS, build_few_shot_prompt, build_queries, run_controlled_workflow
 from slrresearch.synthesis.td07_runtime import build_report_markdown
 from slrresearch.pipeline.slr_quality import quality_report_markdown, quality_stage, validated_execution
-from slrresearch.reporting.agreement import cohen_kappa, interpret_kappa
+from slrresearch.reporting.agreement import cohen_kappa
 from slrresearch.reporting.prisma import build_prisma_svg
 from slrresearch.reporting.references import write_reference_exports
 
@@ -386,6 +386,7 @@ class ScreeningOutcome:
     records: list[ScreeningRecord]
     pending: list[dict]
     stats: dict
+    details: list[dict] = field(default_factory=list)  # détail A / B / C par article (interface, audit)
 
 
 def _screen_all_with_llm(llm_model, papers, topic, include_terms, exclude_terms, max_workers: int) -> dict:
@@ -424,6 +425,7 @@ def screening_stage(
     }
     records: list[ScreeningRecord] = []
     pending: list[dict] = []
+    details: list[dict] = []
     agree = disagree = llm_errors = 0
     labels_a: list[str] = []
     labels_b: list[str] = []
@@ -448,10 +450,24 @@ def screening_stage(
             needs_human = comparison.needs_human_review
         else:  # pas de B, ou B en erreur : on ne décide jamais automatiquement sur A seul si B était attendu
             needs_human = a.needs_human_review or llm_model is not None
+        detail = {
+            "paper_id": paper.id,
+            "a_decision": a.decision, "a_confidence": a.confidence, "a_reasons": list(a.reasons),
+            "b_decision": b.decision if b else None, "b_confidence": b.confidence if b else None,
+            "b_reasons": list(b.reasons) if b else [], "b_evidence": (b.evidence or "") if b else "",
+            "b_error": llm_model is not None and b is None,
+            "agreement": comparison.agreement if comparison else None,
+            "escalation_reason": comparison.escalation_reason if comparison else "",
+            "needs_human": needs_human, "final_decision": None, "decided_by": "pending",
+        }
+        details.append(detail)
         if not needs_human:
             records.append(ScreeningRecord(paper_id=paper.id, final_decision=a.decision, decided_by="automatic", reason="; ".join(a.reasons)))
+            detail.update(final_decision=a.decision, decided_by="automatic")
             continue
         verdict = arbiter(paper, a, b, comparison)
+        if verdict is not None:
+            detail.update(final_decision=verdict[0], decided_by="human")
         if verdict is None:
             pending.append(
                 {
@@ -478,7 +494,7 @@ def screening_stage(
         "llm_errors": llm_errors,
         "llm_used": llm_model is not None,
     }
-    return ScreeningOutcome(records, pending, stats)
+    return ScreeningOutcome(records, pending, stats, details)
 
 
 # ---------------------------------------------------------------------------
@@ -906,6 +922,21 @@ def make_rule_based_planner(facets_by_rq: dict[str, list[EvidenceFacet]]):
     return planner
 
 
+def resilient_planner(llm_planner, fallback_planner, on_fallback: Callable[[str, Exception], None] | None = None):
+    """Un plan LLM inutilisable (même après réparation des dépendances) ne doit pas faire échouer toute l'analyse :
+    la stratégie concernée bascule sur le planificateur à règles, et le repli est signalé."""
+
+    def planner(strategy: str, objective: str, evidence: list[EvidenceItem]) -> PlanCandidate:
+        try:
+            return llm_planner(strategy, objective, evidence)
+        except Exception as exc:  # noqa: BLE001 - plan invalide, sortie structurée refusée, quota…
+            if on_fallback:
+                on_fallback(strategy, exc)
+            return fallback_planner(strategy, objective, evidence)
+
+    return planner
+
+
 def limitation_replanner(plan: PlanCandidate, failed_step: PlanStep, available_facets: set[str]) -> PlanCandidate:
     """Replanning générique : on n'invente aucune preuve, on explicite la limite."""
     revised = []
@@ -990,6 +1021,8 @@ class SLRConfig:
     exclude_terms: set[str] = field(default_factory=lambda: {"medicine", "clinical trial"})
     max_search_steps: int = 9
     objective: str = "Produire une note de synthèse couvrant chaque question de recherche."
+    auto_terms: bool = False  # termes d'inclusion du filtre à règles dérivés du sujet (en plus de ceux fournis)
+    on_event: Callable[..., None] | None = None  # suivi en direct : on_event(kind, **données)
 
 
 @dataclass
@@ -1029,6 +1062,13 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     ctx: dict = {"topic": config.topic, "mode": components.mode}
     flow: dict = {}
 
+    def emit(kind: str, **data) -> None:
+        if config.on_event is not None:
+            try:
+                config.on_event(kind, **data)
+            except Exception:  # noqa: BLE001 - le suivi ne doit jamais faire échouer une analyse
+                pass
+
     def log(name: str, status: str, **detail):
         stages.append({"stage": name, "status": status, **detail})
 
@@ -1038,6 +1078,7 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
         report = build_slr_report(ctx, flow, stages, synthesis, evidence or [])
         report_path = config.workdir / "slr_report.md"
         report_path.write_text(report, encoding="utf-8")
+        emit("run_done", halted_at=halted_at)
         _write_json(artifacts / "slr_run.json", {
             "topic": config.topic, "mode": components.mode, "halted_at": halted_at, "flow": flow, "stages": stages,
             "provenance": {
@@ -1053,27 +1094,38 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
             questions=ctx.get("questions", []), included_ids=ctx.get("included_ids", []), evidence=evidence or [],
         )
 
-    # TD01 + TD02
+    # Cadrage : questions de recherche et requêtes
+    emit("agent_start", agent="framing", detail="Formulation des questions de recherche")
     try:
         outcome = questions_stage(components.model, config.topic)
     except HumanReviewRequired as exc:
         log("TD01-02 questions", "human_required", error=str(exc))
+        emit("agent_done", agent="framing", status="halted", summary="Sujet à reformuler : questions non exploitables")
         return finish("TD01-02 questions")
     ctx["questions"] = outcome.questions
     ctx["question_status"] = outcome.status
     log("TD01-02 questions", outcome.status, repair_attempts=outcome.repair_attempts)
     concepts = components.concepts
     if concepts is None and components.derive_concepts:
+        emit("agent_detail", agent="framing", detail="Extraction des termes de recherche")
         concepts = derive_concepts(components.model, config.topic, outcome.questions)
     plan = search_plan_stage(config.topic, outcome.questions, concepts)
     _write_json(artifacts / "search_plan.json", plan)
     ctx["plan"] = plan
+    include_terms = set(config.include_terms)
+    if config.auto_terms:
+        include_terms |= {t.lower() for terms in (concepts or {}).values() for t in terms}
+        if not include_terms:
+            include_terms = {w for w in re.findall(r"[a-zA-ZÀ-ÿ0-9]+", config.topic.lower()) if len(w) > 3}
+    emit("agent_done", agent="framing", summary=f"{len(outcome.questions)} questions de recherche · requêtes prêtes")
 
-    # TD03
+    # Recherche
+    emit("agent_start", agent="search", detail="Interrogation des bases bibliographiques")
     state = search_stage(plan, components.registry, components.decide_factory(plan.queries), config.max_search_steps)
     ctx["errors"] = state.errors
     if not state.papers:
         log("TD03 recherche", "no_results", stop_reason=state.stop_reason, errors=state.errors)
+        emit("agent_done", agent="search", status="halted", summary="Aucun article trouvé : élargissez le sujet")
         return finish("TD03 recherche")
     state.papers = dedupe_papers(state.papers)
     search_artifact = state_to_artifact(state, config.topic, pedagogical_fixture=components.fixture)
@@ -1081,10 +1133,12 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     ctx["search"] = search_artifact
     flow.update(identified=search_artifact.search.raw_results, after_dedup=len(search_artifact.papers))
     log("TD03 recherche", state.stop_reason or "done", raw=flow["identified"], unique=flow["after_dedup"], errors=state.errors)
+    emit("agent_done", agent="search", summary=f"{flow['after_dedup']} articles uniques ({flow['identified']} résultats bruts)")
 
-    # TD04
+    # Sélection
+    emit("agent_start", agent="screening", detail=f"{flow['after_dedup']} articles à analyser (règles, LLM, arbitrage)")
     screening = screening_stage(
-        search_artifact.papers, config.topic, config.include_terms, config.exclude_terms,
+        search_artifact.papers, config.topic, include_terms, config.exclude_terms,
         llm_model=components.screening_model, arbiter=components.arbiter,
     )
     _write_json(
@@ -1092,13 +1146,19 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
         ScreeningArtifact(schema_version="1.0", origin="TD04", source_artifact="search_results.json", decisions=screening.records),
     )
     _write_json(artifacts / "human_review_queue.json", screening.pending)
+    _write_json(artifacts / "screening_details.json", screening.details)
     ctx["screening"] = screening
     included = [r.paper_id for r in screening.records if r.final_decision == "include"]
     ctx["included_ids"] = included
     flow.update(screened=len(search_artifact.papers), excluded=screening.stats["excluded"], pending_human=screening.stats["pending"], included=len(included))
     log("TD04 screening", "done", **screening.stats)
+    emit("agent_done", agent="screening", status="done" if included else "halted",
+         summary=f"{len(included)} retenus · {screening.stats['excluded']} exclus · {screening.stats['pending']} à valider")
     if not included:
         return finish("TD04 screening")
+
+    # Documents
+    emit("agent_start", agent="documents", detail=f"Récupération de {len(included)} textes intégraux")
 
     # Préparation documentaire (texte intégral)
     by_id = {p.id: p for p in search_artifact.papers}
@@ -1115,10 +1175,13 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     documents = documents + abstracts
     flow.update(abstract_only=len(abstracts))
     log("Documents", "done", retrieved=len(documents) - len(abstracts), unavailable=flow["fulltext_unavailable"], abstract_only=len(abstracts))
+    emit("agent_done", agent="documents", status="done" if documents else "halted",
+         summary=f"{len(documents) - len(abstracts)} textes intégraux · {len(abstracts)} résumés seuls")
     if not documents:
         return finish("Documents")
 
-    # TD05 + TD06
+    # Preuves
+    emit("agent_start", agent="evidence", detail="Recherche de passages citables pour chaque question")
     evid = evidence_stage(
         documents, outcome.questions, embeddings=components.embeddings, extractor=components.extractor,
         facet_provider=components.facet_provider, decider=components.decider,
@@ -1135,20 +1198,32 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     flow.update(evidence_verified=len(evid.items), evidence_rejected=len(evid.rejected) - abstained,
                 evidence_abstained=abstained, rqs_with_evidence=len({e.rq_id for e in evid.items}))
     log("TD05-06 preuves", "done", verified=len(evid.items), rejected=len(evid.rejected) - abstained, abstained=abstained)
+    emit("agent_done", agent="evidence", status="done" if evid.items else "halted",
+         summary=f"{len(evid.items)} preuves vérifiées · {flow['rqs_with_evidence']}/{len(outcome.questions)} questions couvertes")
     if not evid.items:
         return finish("TD05-06 preuves")
 
-    # TD07
+    # Synthèse
+    emit("agent_start", agent="synthesis", detail="Planification puis rédaction de la synthèse")
     covered_rqs = {e.rq_id for e in evid.items}
+    rule_planner = make_rule_based_planner(evid.facets_by_rq)
+    fallbacks: list[str] = []
     if components.use_llm_planner and {"RQ1", "RQ2", "RQ3"} <= covered_rqs:
-        planner = build_llm_planner(components.model)
+        def note_fallback(strategy: str, exc: Exception) -> None:
+            fallbacks.append(strategy)
+            emit("agent_detail", agent="synthesis", detail=f"Plan « {strategy} » du modèle invalide : plan à règles utilisé")
+
+        planner = resilient_planner(build_llm_planner(components.model), rule_planner, note_fallback)
     else:
-        planner = make_rule_based_planner(evid.facets_by_rq)
+        planner = rule_planner
     synthesis = synthesis_stage(evid.items, planner, limitation_replanner, config.objective)
     log("TD07 plan-and-execute", synthesis.adaptive.status, strategy=synthesis.chosen_strategy,
-        classic=synthesis.classic.status, revisions=synthesis.adaptive.revisions)
+        classic=synthesis.classic.status, revisions=synthesis.adaptive.revisions, planner_fallbacks=fallbacks)
+    emit("agent_done", agent="synthesis", summary=f"Synthèse rédigée · {synthesis.adaptive.revisions} révision(s) du plan"
+         + (f" · {len(fallbacks)} plan(s) à règles en repli" if fallbacks else ""))
 
-    # TD08 : QualityAgent + superviseur (contrôle de la note avant livraison)
+    # Qualité : contrôle de la note avant livraison
+    emit("agent_start", agent="quality", detail="Vérification de chaque affirmation contre ses preuves")
     quality = quality_stage(
         synthesis, evid.items, outcome.questions,
         {"search": json.loads(search_artifact.model_dump_json()),
@@ -1158,8 +1233,8 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
         relevance_checker=components.relevance_checker,
     )
     ctx["quality"] = quality
-    _write_json(artifacts / "td07_writing_artifact.json", {"draft_report": quality.draft, "repaired_report": quality.final_report})
-    _write_json(artifacts / "td08_quality.json", {
+    _write_json(artifacts / "synthesis_note.json", {"draft_report": quality.draft, "repaired_report": quality.final_report})
+    _write_json(artifacts / "quality_check.json", {
         "status": quality.result.status, "transitions": quality.result.transitions,
         "history": [q.model_dump() for q in quality.history],
         "handoffs": [h.model_dump(exclude={"artifact"}) | {"artifact_keys": sorted(h.artifact)} for h in quality.result.handoffs],
@@ -1168,6 +1243,7 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     flow.update(quality_verdict=final.verdict, quality_score=round(final.score, 3))
     log("TD08 qualité", quality.result.status, verdict=final.verdict, score=round(final.score, 3),
         evaluations=len(quality.history), llm_judge=components.quality_judge is not None)
+    emit("agent_done", agent="quality", summary=f"Verdict {final.verdict} · score {final.score:.0%}")
     return finish(None, synthesis, evid.items)
 
 
@@ -1181,17 +1257,13 @@ def _demote(markdown: str, levels: int = 1) -> str:
 
 
 def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evidence: list[EvidenceItem]) -> str:
-    lines = [f"# Revue systématique assistée : {ctx['topic']}", ""]
-    mode = ctx["mode"]
-    lines += [
-        f"> Mode d'exécution : **{mode}**. "
-        + ("Les étapes LLM/réseau ont été remplacées par des composants déterministes rejouant les artefacts du cours : ce rapport démontre la chaîne, pas des résultats scientifiques." if mode == "offline" else "Étapes exécutées avec les fournisseurs configurés dans .env."),
-        "",
-    ]
+    lines = [f"# Revue de littérature : {ctx['topic']}", ""]
+    if ctx["mode"] == "offline":
+        lines += ["> Jeu de données de test rejoué sans LLM ni réseau : ce rapport vérifie le fonctionnement de la chaîne, pas des résultats réels.", ""]
     if ctx.get("halted_at"):
         lines += [f"> ⚠️ **Pipeline interrompu à l'étape : {ctx['halted_at']}.** Les sections suivantes sont absentes ou partielles.", ""]
 
-    lines += ["## 1. Questions de recherche (TD01–TD02)", ""]
+    lines += ["## 1. Questions de recherche", ""]
     for q in ctx.get("questions", []):
         lines.append(f"- **{q.identifier}** — {q.question}")
     if ctx.get("question_status"):
@@ -1199,7 +1271,7 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
 
     plan = ctx.get("plan")
     if plan:
-        lines += ["", "## 2. Stratégie de recherche (TD03)", ""]
+        lines += ["", "## 2. Stratégie de recherche", ""]
         if len(set(plan.queries.values())) == 1:
             lines.append(f"- {', '.join(f'`{e}`' for e in plan.queries)} (même requête) : `{next(iter(plan.queries.values()))}`")
         else:
@@ -1214,7 +1286,7 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
             lines += ["", "Aucun article collecté. Erreurs : " + "; ".join(ctx["errors"])]
 
     if "identified" in flow:
-        lines += ["", "## 3. Sélection des études (TD04)", "", "| Étape | Nombre |", "|---|---:|"]
+        lines += ["", "## 3. Sélection des études", "", "| Étape | Nombre |", "|---|---:|"]
         rows = [
             ("Enregistrements identifiés (avant déduplication)", flow.get("identified")),
             ("Après déduplication", flow.get("after_dedup")),
@@ -1238,19 +1310,14 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
             s = screening.stats
             lines += ["", f"Décisions automatiques : {s['automatic']} ; humaines : {s['human']} ; en attente : {s['pending']}."]
             if s["llm_used"]:
-                lines.append(f"Accords A/B : {s['ab_agreement']} ; désaccords : {s['ab_disagreement']} ; erreurs LLM : {s['llm_errors']}.")
-                kappa = s.get("ab_kappa")
-                if kappa is None:
-                    lines.append("Kappa de Cohen A/B : non défini (échantillon trop petit ou une seule catégorie utilisée).")
-                else:
-                    lines.append(f"Kappa de Cohen A/B : **{kappa:.2f}** ({interpret_kappa(kappa)}, n = {s['ab_kappa_n']}). Les deux évaluateurs sont un jeu de règles et un LLM, pas deux humains indépendants.")
+                lines.append(f"Filtre à règles et analyse LLM d'accord sur {s['ab_agreement']} article(s), en désaccord sur {s['ab_disagreement']} ; échecs d'appel LLM : {s['llm_errors']}.")
             else:
-                lines.append("Le screening LLM (B) n'a pas été exécuté : seules les règles (A) et l'humain ont décidé.")
+                lines.append("L'analyse LLM n'a pas été exécutée : seuls le filtre à règles et la validation humaine ont décidé.")
             if screening.pending:
                 lines += ["", "Cas en attente (voir `artifacts/human_review_queue.json`) : " + ", ".join(p["paper_id"] for p in screening.pending) + "."]
 
     if evidence:
-        lines += ["", "## 4. Extraction des preuves (TD05–TD06)", "", "| Preuve | RQ | Étude | Année | Source | Facettes couvertes |", "|---|---|---|---:|---|---|"]
+        lines += ["", "## 4. Extraction des preuves", "", "| Preuve | RQ | Étude | Année | Source | Facettes couvertes |", "|---|---|---|---:|---|---|"]
         for item in evidence:
             where = "résumé" if item.source == "abstract" else f"p. {item.page}"
             lines.append(f"| {item.id} | {item.rq_id} | {item.paper_title} (`{item.paper_id}`) | {item.year or '—'} | {where} | {', '.join(item.facets) or '—'} |")
@@ -1273,7 +1340,7 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
     if synthesis:
         metrics = {(c["metrics"].rq_coverage, c["metrics"].consistency, c["metrics"].section_coverage) for c in synthesis.comparisons if c["metrics"].valid}
         why = "métriques identiques entre stratégies valides : la première est retenue" if len(metrics) == 1 else "meilleur triplet couverture des RQ / cohérence / complétude"
-        lines += ["", "## 5. Synthèse (TD07)", "", f"Stratégie de planification retenue : `{synthesis.chosen_strategy}` ({why}).", ""]
+        lines += ["", "## 5. Synthèse", "", f"Stratégie de planification retenue : `{synthesis.chosen_strategy}` ({why}).", ""]
         lines += [
             f"- Exécution classique (plan fixe + 1 retry) : `{synthesis.classic.status}`",
             f"- Exécution avec replanning : `{synthesis.adaptive.status}` ({synthesis.adaptive.revisions} révision(s))",
@@ -1284,7 +1351,7 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
             lines += ["", "Aspects attendus mais non retrouvés dans les preuves (signalés comme limites, jamais inventés) :"]
             lines += [f"- {rq} : {', '.join(missing)}" for rq, missing in gaps]
         execution = synthesis.adaptive
-        if ctx.get("quality"):  # version validée par le TD08 : affirmations retirées absentes
+        if ctx.get("quality"):  # version validée par le contrôle qualité : affirmations retirées absentes
             execution = validated_execution(execution, ctx["quality"].removed_evidence_ids)
         lines += ["", _demote(build_report_markdown(execution, evidence), 2)]
 
@@ -1293,13 +1360,13 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
 
     lines += [
         "", "## 7. Limites", "",
-        "- Recherche limitée à trois sources et à une requête booléenne unique ; aucune recherche exhaustive ni protocole préenregistré.",
-        "- Screening par un seul agent déterministe, un LLM optionnel et un arbitre humain : pas de double évaluation indépendante.",
+        "- Recherche limitée à trois bases (OpenAlex, Crossref, Semantic Scholar) et à une requête booléenne : elle n'est pas exhaustive.",
+        "- La sélection combine un filtre à règles, une analyse LLM et une validation humaine ; il n'y a pas de double évaluation indépendante.",
         "- Aucune évaluation du risque de biais ; synthèse narrative extractive, sans méta-analyse.",
         "- Les preuves sont des passages vérifiés dans le texte intégral ou, à défaut, dans le résumé (signalé « résumé »).",
-        "- Ce document est un livrable pédagogique traçable, **pas** une SLR publiable.",
+        "- Synthèse produite automatiquement : à relire et valider avant toute décision ou publication.",
         "", "## 8. Traçabilité", "",
-        "Artefacts produits dans `artifacts/` : `search_plan.json`, `search_results.json`, `screening_decisions.json`, `human_review_queue.json`, `document_manifest.json`, `extracted_pages.json`, `slr_evidence.json`, `td07_writing_artifact.json`, `td08_quality.json`, `slr_run.json`.",
+        "Données de l'analyse dans `artifacts/` : plan de recherche, résultats de recherche, décisions de sélection, file de validation humaine, manifeste des documents, pages extraites, preuves, note de synthèse, contrôle qualité, résumé de l'exécution.",
     ]
     exports = ctx.get("exports")
     if exports:

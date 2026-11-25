@@ -71,12 +71,12 @@ def controlled_replanner(plan: PlanCandidate, failed_step: PlanStep, available_f
 
 
 def build_report_markdown(execution: ExecutionResult, evidence: list[EvidenceItem]) -> str:
-    """Assemble les sections exécutées en une note pédagogique traçable."""
+    """Assemble les sections exécutées en une note de synthèse traçable."""
     evidence_by_id = {item.id: item for item in evidence}
     step_by_id = {step.id: step for step in execution.plan.steps}
     lines = [
-        "# Note de synthèse pédagogique", "", "## Périmètre", "",
-        "Cette note illustre Plan-and-Execute sur un mini-corpus non exhaustif. Elle ne constitue pas une SLR publiable. Chaque affirmation provient des preuves autorisées issues du TD06.", "",
+        "# Note de synthèse", "", "## Périmètre", "",
+        "Cette note s'appuie sur un corpus limité, non exhaustif. Chaque affirmation provient uniquement de preuves vérifiées dans leurs sources.", "",
     ]
     for section in execution.sections:
         step = step_by_id[section.step_id]

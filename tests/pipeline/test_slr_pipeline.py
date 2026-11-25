@@ -283,7 +283,7 @@ def test_chaine_complete_offline_produit_rapport_et_artefacts_valides(tmp_path):
     assert load_search_artifact(artifacts / "search_results.json").origin == "TD03"
     assert ScreeningArtifact.model_validate_json((artifacts / "screening_decisions.json").read_text(encoding="utf-8")).origin == "TD04"
     report = result.report
-    assert "offline" in report and "pas** une SLR publiable" in report
+    assert "Jeu de données de test" in report and "à relire et valider" in report
     for rq in ("RQ1", "RQ2", "RQ3"):
         assert rq in report
     assert "Recall was 0.82" in report  # la preuve provient bien du texte intégral
