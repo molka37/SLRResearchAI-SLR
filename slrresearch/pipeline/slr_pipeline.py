@@ -30,7 +30,9 @@ from pydantic import BaseModel, Field, field_validator
 
 from slrresearch.rag.agentic_rag import controlled_decider, evaluate_facets, run_adaptive_retrieval
 from slrresearch.rag.agentic_rag_models import AdaptiveRAGState, EvidenceFacet, RetrievalAction
-from slrresearch.rag.agentic_rag_runtime import build_retrieval_tools
+from slrresearch.rag.rag_models import ProposedEvidence
+from slrresearch.rag.retrieval import bm25_retrieve, embedding_retrieve
+from slrresearch.rag.sentence_extractor import split_sentences
 from slrresearch.screening.artifacts import PaperRecord as ArtifactPaper
 from slrresearch.screening.artifacts import SearchArtifact, SearchMetadata
 from slrresearch.search.contracts import SearchState
@@ -56,7 +58,8 @@ from slrresearch.rag.rag_artifacts import (
     SourceDocument,
     load_rag_handoff,
 )
-from slrresearch.rag.rag_pipeline import build_context, chunk_pages, verify_evidence
+from slrresearch.rag.chunking import chunk_sentences, section_weights
+from slrresearch.rag.rag_pipeline import build_context, verify_evidence
 from slrresearch.search.react_agent import run_react_agent
 from slrresearch.screening.screening_agent import ScreeningAgent, ScreeningDecision
 from slrresearch.protocol.search_plan import SEARCH_CONCEPTS, build_few_shot_prompt, build_queries, run_controlled_workflow
@@ -754,7 +757,7 @@ def default_facet_provider(rq_id: str, question: str) -> list[EvidenceFacet]:
         EvidenceFacet(
             id=f"{prefix}_results",
             label="Résultats rapportés",
-            keywords=["recall", "precision", "sensitivity", "accuracy", "f1", "%"],
+            keywords=["recall", "precision", "sensitivity", "accuracy", "f1", "error", "improvement", "reduction"],
             query_hint="reported recall precision accuracy results",
         ),
         EvidenceFacet(
@@ -825,8 +828,7 @@ def grounded_extractor(extractor):
     chunk du contexte, la proposition est laissée telle quelle et la vérification la rejette.
     """
 
-    def extract(question: str, context: str):
-        proposal = extractor(question, context)
+    def ground(proposal, context: str):
         quote = match_key(proposal.supporting_quote)
         if not quote:
             return proposal
@@ -839,7 +841,157 @@ def grounded_extractor(extractor):
                 )
         return proposal
 
+    def extract(question: str, context: str):
+        result = extractor(question, context)
+        if isinstance(result, (list, tuple)):
+            return [ground(proposal, context) for proposal in result]
+        return ground(result, context)
+
     return extract
+
+
+def rq_retrieval_queries(questions, query_plan: QueryPlan | None = None, concepts: dict | None = None) -> dict[str, list[str]]:
+    """Requêtes de retrieval en anglais pour chaque RQ, quelle que soit la langue de la RQ.
+
+    Le corpus est anglais, alors qu'une RQ peut être rédigée en français. Le plan de requêtes contient
+    déjà, pour chaque RQ, des concepts aux termes anglais : on en fait deux requêtes (concepts essentiels,
+    puis les autres). Sans plan (repli historique), les termes anglais dérivés du sujet servent à toutes
+    les RQ. La RQ elle-même reste la première requête de l'agent : rien n'est perdu si elle est en anglais.
+    """
+    queries: dict[str, list[str]] = {}
+    if query_plan is not None:
+        for rq_plan in query_plan.rq_plans:
+            essential = [c for c in rq_plan.concepts if c.role.value == "essential"]
+            others = [c for c in rq_plan.concepts if c.role.value != "essential"]
+            queries[rq_plan.rq_id] = [
+                " ".join(dict.fromkeys(term for c in group for term in [c.label, *c.terms, *c.specialized_terms]))
+                for group in (essential, others) if group
+            ]
+    elif concepts:
+        shared = " ".join(dict.fromkeys(term for terms in concepts.values() for term in terms))
+        queries = {q.identifier: [shared] for q in questions} if shared else {}
+    return queries
+
+
+def evidence_tools(embeddings, extra_queries: list[str] | None = None) -> dict:
+    """Outils de retrieval du RAG agentique (mêmes noms que le TD06, `lexical` et `semantic`).
+
+    - `lexical` : BM25 (mots vides FR/EN retirés, accents neutralisés, racinisation légère). La requête de
+      l'agent est complétée par `extra_queries` (termes anglais du plan, requêtes des facettes) et les
+      classements sont fusionnés par RRF : une RQ en français retrouve ainsi un corpus anglais ;
+    - `semantic` : cosinus des embeddings injectés (hachage en mémoire aujourd'hui).
+    Les deux renvoient un score ramené à [0, 1], comparable quand l'agent fusionne leurs résultats.
+    """
+    extra = list(extra_queries or [])
+    # Score pondéré par la section du chunk : résultats et conclusion favorisés, bibliographie écartée.
+    return {
+        "lexical": lambda chunks, query, k: bm25_retrieve(chunks, [query, *extra], k, section_weights(chunks)),
+        "semantic": lambda chunks, query, k: embedding_retrieve(chunks, query, embeddings, k, section_weights(chunks)),
+    }
+
+
+def document_chunks(doc, chunk_size: int = EVIDENCE_CHUNK_SIZE, chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP) -> list:
+    """Texte d'un document → chunks du RAG (aussi utilisé par le banc d'évaluation).
+
+    En-têtes de page et bibliographie retirés AVANT le découpage : sinon le retrieval remontait
+    des listes de références et le modèle citait le titre d'un autre article."""
+    pages = prepare_pages_for_evidence(doc.pages)
+    # Fenêtres de phrases entières (rag/chunking.py) : plus aucune phrase coupée entre deux chunks.
+    return chunk_sentences(doc.paper_id, pages, max_chars=chunk_size, overlap_chars=chunk_overlap)
+
+
+MAX_EVIDENCE_PER_PAIR = 2  # live : jusqu'à 2 phrases par couple (RQ, étude), choisies en UN appel LLM
+
+
+def _as_proposals(result) -> list[ProposedEvidence]:
+    """L'extracteur renvoie une proposition (TD05) ou une liste (plusieurs phrases choisies en un appel)."""
+    return list(result) if isinstance(result, (list, tuple)) else [result]
+
+
+def _rejection(rq_id: str, paper_id: str, status: str, reason: str, chunk_id: str, quote: str = "") -> dict:
+    return {"rq_id": rq_id, "paper_id": paper_id, "status": status, "reason": reason,
+            "chunk_id": chunk_id, "quote": quote[:400]}
+
+
+def extract_pair_evidence(
+    rq_id: str, paper_id: str, question: str, selected_chunks: list[dict], extractor, *,
+    min_quote_words: int = MIN_QUOTE_WORDS, max_evidence: int = 1, used_quotes: dict[str, str] | None = None,
+    hidden_quotes: set[str] | None = None,
+) -> tuple[list, list[dict]]:
+    """Extraction + vérification pour un couple (RQ, étude) → (preuves vérifiées, propositions écartées).
+
+    - `hidden_quotes` (clés `match_key`) : phrases retirées du contexte montré au modèle (réparation
+      demandée par le contrôle qualité : on cherche une AUTRE phrase). La vérification, elle, se fait
+      toujours sur les chunks d'origine.
+    - `used_quotes` : phrases déjà retenues pour une autre RQ. Si le couple a d'autres preuves vérifiées,
+      la phrase réutilisée est écartée (statut `duplicate`) ; sinon UNE phrase partagée est gardée :
+      une même phrase peut répondre à deux RQ.
+    """
+    context = build_context(_without_sentences(selected_chunks, hidden_quotes) if hidden_quotes else selected_chunks)
+    proposals = [p for p in _as_proposals(extractor(question, context)) if p.supporting_quote.strip()]
+    first_chunk = selected_chunks[0]["chunk_id"]
+    if not proposals:
+        # Le modèle a jugé qu'aucune phrase ne répond : c'est une ABSTENTION légitime,
+        # pas un échec de vérification. On la compte à part.
+        return [], [_rejection(rq_id, paper_id, "no_evidence",
+                               "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle).", first_chunk)]
+    verified_list, refused = [], []
+    seen: set[str] = set()
+    for proposal in proposals:
+        verified = verify_evidence(proposal, selected_chunks)
+        key = match_key(verified.supporting_quote)
+        if key in seen:
+            continue
+        seen.add(key)
+        if verified.status != "verified":
+            refused.append(_rejection(rq_id, paper_id, verified.status, verified.verification_reason,
+                                      verified.chunk_id, verified.supporting_quote))
+        elif len(verified.supporting_quote.split()) < min_quote_words:
+            refused.append(_rejection(rq_id, paper_id, "rejected",
+                                      f"Citation trop courte (< {min_quote_words} mots) pour constituer une preuve.",
+                                      verified.chunk_id, verified.supporting_quote))
+        else:
+            verified_list.append(verified)
+    used = used_quotes or {}
+    fresh = [v for v in verified_list if used.get(match_key(v.supporting_quote), rq_id) == rq_id]
+    kept = fresh[:max_evidence] if fresh else verified_list[:1]  # une seule phrase partagée, au plus
+    for v in verified_list:
+        if v not in kept and v not in fresh:
+            refused.append(_rejection(rq_id, paper_id, "duplicate",
+                                      f"Phrase déjà retenue pour {used[match_key(v.supporting_quote)]} ; une autre preuve est disponible.",
+                                      v.chunk_id, v.supporting_quote))
+    return kept, refused
+
+
+def _without_sentences(chunks: list[dict], hidden: set[str]) -> list[dict]:
+    """Copie des chunks sans les phrases dont la clé contient une citation masquée."""
+    result = []
+    for chunk in chunks:
+        sentences = [s for s in split_sentences(chunk["text"]) if not any(h and h in match_key(s) for h in hidden)]
+        if sentences:
+            result.append({**chunk, "text": " ".join(sentences)})
+    return result or chunks
+
+
+def to_evidence_item(evidence_id: str, rq, doc, verified, facets, *, paper_urls=None, paper_years=None,
+                     abstract_only=None) -> EvidenceItem:
+    return EvidenceItem(
+        id=evidence_id,
+        rq_id=rq.identifier,
+        paper_id=doc.paper_id,
+        research_question=rq.question,
+        paper_title=doc.title,
+        # Un petit modèle peut répondre « 1 » : on garde alors la citation exacte.
+        finding=verified.answer if len(verified.answer.split()) >= 4 else verified.supporting_quote,
+        text=verified.supporting_quote,
+        year=(paper_years or {}).get(doc.paper_id) or 0,
+        source="abstract" if doc.paper_id in (abstract_only or set()) else "fulltext",
+        source_url=(paper_urls or {}).get(doc.paper_id, ""),
+        # Facettes couvertes par la CITATION, pas par l'ensemble des chunks récupérés :
+        # sinon une phrase sur la charge de travail « couvrait » aussi la précision.
+        facets=evaluate_facets([{"text": verified.supporting_quote}], facets)[0],
+        page=verified.page,
+    )
 
 
 def evidence_stage(
@@ -859,8 +1011,10 @@ def evidence_stage(
     chunk_size: int = EVIDENCE_CHUNK_SIZE,
     chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP,
     min_quote_words: int = MIN_QUOTE_WORDS,
+    retrieval_queries: dict[str, list[str]] | None = None,
+    max_evidence_per_pair: int = 1,
 ) -> EvidenceOutcome:
-    tools = build_retrieval_tools(embeddings)
+    used_quotes: dict[str, str] = {}  # clé de citation -> RQ qui l'a retenue la première
     items: list[EvidenceItem] = []
     rejected: list[dict] = []
     traces: list[dict] = []
@@ -870,13 +1024,13 @@ def evidence_stage(
     for rq in questions:
         facets = facet_provider(rq.identifier, rq.question)
         facets_by_rq[rq.identifier] = facets
+        # Requêtes complémentaires : termes anglais du plan + requête conseillée de chaque facette.
+        extra = [*(retrieval_queries or {}).get(rq.identifier, []), *(f.query_hint for f in facets)]
+        tools = evidence_tools(embeddings, extra)
         for doc in documents:
             done += 1
             print(f"[preuves] {done}/{total} : {rq.identifier} × {doc.paper_id}", file=sys.stderr, flush=True)
-            # En-têtes de page et bibliographie retirés AVANT le découpage : sinon le retrieval
-            # remontait des listes de références et le modèle citait le titre d'un autre article.
-            pages = prepare_pages_for_evidence(doc.pages)
-            chunks = chunk_pages(doc.paper_id, pages, size=chunk_size, overlap=chunk_overlap)
+            chunks = document_chunks(doc, chunk_size, chunk_overlap)
             if not chunks:
                 continue
             state = run_adaptive_retrieval(
@@ -895,50 +1049,80 @@ def evidence_stage(
             )
             if not state.selected_chunks:
                 continue
-            proposal = extractor(rq.question, build_context(state.selected_chunks))
-            if not proposal.supporting_quote.strip():
-                # Le modèle a jugé qu'aucune phrase ne répond : c'est une ABSTENTION légitime,
-                # pas un échec de vérification. On la compte à part.
-                rejected.append(
-                    {"rq_id": rq.identifier, "paper_id": doc.paper_id, "status": "no_evidence",
-                     "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle).",
-                     "chunk_id": proposal.chunk_id, "quote": ""}
-                )
-                continue
-            verified = verify_evidence(proposal, state.selected_chunks)
-            if verified.status != "verified":
-                rejected.append(
-                    {"rq_id": rq.identifier, "paper_id": doc.paper_id, "status": verified.status,
-                     "reason": verified.verification_reason, "chunk_id": verified.chunk_id,
-                     "quote": verified.supporting_quote[:400]}
-                )
-                continue
-            if len(verified.supporting_quote.split()) < min_quote_words:
-                rejected.append(
-                    {"rq_id": rq.identifier, "paper_id": doc.paper_id, "status": "rejected",
-                     "reason": f"Citation trop courte (< {min_quote_words} mots) pour constituer une preuve.",
-                     "chunk_id": verified.chunk_id, "quote": verified.supporting_quote[:400]}
-                )
-                continue
-            items.append(
-                EvidenceItem(
-                    id=f"E{len(items) + 1}",
-                    rq_id=rq.identifier,
-                    paper_id=doc.paper_id,
-                    research_question=rq.question,
-                    paper_title=doc.title,
-                    # Un petit modèle peut répondre « 1 » : on garde alors la citation exacte.
-                    finding=verified.answer if len(verified.answer.split()) >= 4 else verified.supporting_quote,                    text=verified.supporting_quote,
-                    year=(paper_years or {}).get(doc.paper_id) or 0,
-                    source="abstract" if doc.paper_id in (abstract_only or set()) else "fulltext",
-                    source_url=(paper_urls or {}).get(doc.paper_id, ""),
-                    # Facettes couvertes par la CITATION, pas par l'ensemble des chunks récupérés :
-                    # sinon une phrase sur la charge de travail « couvrait » aussi la précision.
-                    facets=evaluate_facets([{"text": verified.supporting_quote}], facets)[0],
-                    page=verified.page,
-                )
+            kept, refused = extract_pair_evidence(
+                rq.identifier, doc.paper_id, rq.question, state.selected_chunks, extractor,
+                min_quote_words=min_quote_words, max_evidence=max_evidence_per_pair, used_quotes=used_quotes,
             )
+            rejected += refused
+            for verified in kept:
+                used_quotes.setdefault(match_key(verified.supporting_quote), rq.identifier)
+                items.append(
+                    to_evidence_item(f"E{len(items) + 1}", rq, doc, verified, facets, paper_urls=paper_urls,
+                                     paper_years=paper_years, abstract_only=abstract_only)
+                )
     return EvidenceOutcome(items, rejected, traces, facets_by_rq)
+
+
+def make_evidence_repairer(
+    documents: list[SourceDocument],
+    questions,
+    evidence: list[EvidenceItem],
+    *,
+    embeddings,
+    extractor,
+    facets_by_rq: dict[str, list[EvidenceFacet]],
+    decider=controlled_decider,
+    retrieval_queries: dict[str, list[str]] | None = None,
+    paper_urls: dict[str, str] | None = None,
+    paper_years: dict[str, int | None] | None = None,
+    abstract_only: set[str] | None = None,
+    k: int = EVIDENCE_TOP_K,
+    max_iterations: int = 2,
+    memory_limit: int = 4,
+    chunk_size: int = EVIDENCE_CHUNK_SIZE,
+    chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP,
+    min_quote_words: int = MIN_QUOTE_WORDS,
+) -> Callable[[dict], EvidenceItem | None]:
+    """Réparation `quality→rag` : une NOUVELLE recherche pour une affirmation que Quality juge non soutenue.
+
+    Même étude, même RQ, contexte élargi (k et mémoire doublés) ; les phrases déjà retenues pour ce couple
+    sont masquées dans le contexte montré au modèle, qui doit donc en proposer une autre. La nouvelle
+    citation passe par la même vérification mot pour mot. Un appel d'extraction par affirmation signalée.
+    """
+    documents_by_id = {doc.paper_id: doc for doc in documents}
+    questions_by_id = {q.identifier: q for q in questions}
+    evidence_by_id = {item.id: item for item in evidence}
+
+    def repair(claim: dict) -> EvidenceItem | None:
+        old = [evidence_by_id[eid] for eid in claim.get("evidence_ids", []) if eid in evidence_by_id]
+        rq = questions_by_id.get(claim.get("rq_id", ""))
+        if not old or rq is None or (doc := documents_by_id.get(old[0].paper_id)) is None:
+            return None
+        chunks = document_chunks(doc, chunk_size, chunk_overlap)
+        if not chunks:
+            return None
+        facets = facets_by_rq.get(rq.identifier, [])
+        extra = [*(retrieval_queries or {}).get(rq.identifier, []), *(f.query_hint for f in facets)]
+        state = run_adaptive_retrieval(
+            rq.question, facets, chunks, evidence_tools(embeddings, extra), decider,
+            k=2 * k, max_iterations=max_iterations, memory_limit=2 * memory_limit,
+        )
+        if not state.selected_chunks:
+            return None
+        hidden = {match_key(item.text) for item in evidence
+                  if item.paper_id == doc.paper_id and item.rq_id == rq.identifier}
+        hidden |= {match_key(item.text) for item in old}
+        kept, _ = extract_pair_evidence(
+            rq.identifier, doc.paper_id, rq.question, state.selected_chunks, extractor,
+            min_quote_words=min_quote_words, max_evidence=1, hidden_quotes=hidden,
+        )
+        kept = [v for v in kept if match_key(v.supporting_quote) not in hidden]
+        if not kept:
+            return None
+        return to_evidence_item("E0", rq, doc, kept[0], facets, paper_urls=paper_urls,
+                                paper_years=paper_years, abstract_only=abstract_only)
+
+    return repair
 
 
 # ---------------------------------------------------------------------------
@@ -1073,6 +1257,8 @@ class SLRComponents:
     chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP
     min_quote_words: int = MIN_QUOTE_WORDS
     top_k: int = EVIDENCE_TOP_K
+    evidence_per_pair: int = 1  # live : MAX_EVIDENCE_PER_PAIR (extracteur qui renvoie plusieurs phrases)
+    repair_evidence: bool = False  # live : quality→rag relance une recherche pour chaque affirmation signalée
 
 
 @dataclass
@@ -1255,21 +1441,26 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
 
     # Preuves
     emit("agent_start", agent="evidence", detail="Recherche de passages citables pour chaque question")
+    paper_urls = {p.id: p.url for p in search_artifact.papers}
+    paper_years = {p.id: p.year for p in search_artifact.papers}
+    abstract_ids = {d.paper_id for d in abstracts}
+    retrieval_queries = rq_retrieval_queries(outcome.questions, plan.query_plan, concepts)
     evid = evidence_stage(
         documents, outcome.questions, embeddings=components.embeddings, extractor=components.extractor,
         facet_provider=components.facet_provider, decider=components.decider,
-        paper_urls={p.id: p.url for p in search_artifact.papers},
-        paper_years={p.id: p.year for p in search_artifact.papers},
-        abstract_only={d.paper_id for d in abstracts},
+        paper_urls=paper_urls, paper_years=paper_years, abstract_only=abstract_ids,
         chunk_size=components.chunk_size, chunk_overlap=components.chunk_overlap,
         min_quote_words=components.min_quote_words, k=components.top_k,
+        retrieval_queries=retrieval_queries, max_evidence_per_pair=components.evidence_per_pair,
     )
     evidence_payload = {"required_rqs": sorted({e.rq_id for e in evid.items}), "evidence": [e.model_dump() for e in evid.items], "rejected": evid.rejected, "traces": evid.traces}
     _write_json(artifacts / "slr_evidence.json", evidence_payload)
     ctx["evidence_outcome"] = evid
     abstained = sum(1 for r in evid.rejected if r["status"] == "no_evidence")
-    flow.update(evidence_verified=len(evid.items), evidence_rejected=len(evid.rejected) - abstained,
-                evidence_abstained=abstained, rqs_with_evidence=len({e.rq_id for e in evid.items}))
+    duplicates = sum(1 for r in evid.rejected if r["status"] == "duplicate")
+    flow.update(evidence_verified=len(evid.items), evidence_rejected=len(evid.rejected) - abstained - duplicates,
+                evidence_abstained=abstained, evidence_duplicates=duplicates,
+                rqs_with_evidence=len({e.rq_id for e in evid.items}))
     log("TD05-06 preuves", "done", verified=len(evid.items), rejected=len(evid.rejected) - abstained, abstained=abstained)
     emit("agent_done", agent="evidence", status="done" if evid.items else "halted",
          summary=f"{len(evid.items)} preuves vérifiées · {flow['rqs_with_evidence']}/{len(outcome.questions)} questions couvertes")
@@ -1304,6 +1495,14 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
          "rag": evidence_payload},
         judge=components.quality_judge,
         relevance_checker=components.relevance_checker,
+        # Réparation par nouvelle recherche seulement en live (un appel d'extraction par affirmation signalée).
+        evidence_repairer=make_evidence_repairer(
+            documents, outcome.questions, evid.items, embeddings=components.embeddings,
+            extractor=components.extractor, facets_by_rq=evid.facets_by_rq, decider=components.decider,
+            retrieval_queries=retrieval_queries, paper_urls=paper_urls, paper_years=paper_years,
+            abstract_only=abstract_ids, k=components.top_k, chunk_size=components.chunk_size,
+            chunk_overlap=components.chunk_overlap, min_quote_words=components.min_quote_words,
+        ) if components.repair_evidence else None,
     )
     ctx["quality"] = quality
     _write_json(artifacts / "synthesis_note.json", {"draft_report": quality.draft, "repaired_report": quality.final_report})
@@ -1317,7 +1516,11 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     log("TD08 qualité", quality.result.status, verdict=final.verdict, score=round(final.score, 3),
         evaluations=len(quality.history), llm_judge=components.quality_judge is not None)
     emit("agent_done", agent="quality", summary=f"Verdict {final.verdict} · score {final.score:.0%}")
-    return finish(None, synthesis, evid.items)
+    repaired = quality.kept_added_evidence  # preuves trouvées par la réparation quality→rag et conservées
+    if quality.added_evidence:
+        flow.update(evidence_repaired=len(repaired))
+        _write_json(artifacts / "slr_evidence_repairs.json", [e.model_dump() for e in quality.added_evidence])
+    return finish(None, synthesis, evid.items + repaired)
 
 
 # ---------------------------------------------------------------------------
@@ -1377,6 +1580,8 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
             ("Preuves vérifiées", flow.get("evidence_verified")),
             ("Preuves rejetées par la vérification", flow.get("evidence_rejected")),
             ("Couples (RQ, étude) sans phrase pertinente (abstention)", flow.get("evidence_abstained")),
+            ("Phrases déjà retenues pour une autre RQ (écartées)", flow.get("evidence_duplicates") or None),
+            ("Preuves de remplacement trouvées par le contrôle qualité (nouvelle recherche)", flow.get("evidence_repaired")),
         ]
         lines += [f"| {label} | {value} |" for label, value in rows if value is not None]
         if ctx.get("prisma"):
@@ -1400,7 +1605,7 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
         if any(item.source == "abstract" for item in evidence):
             lines += ["", "Les preuves marquées « résumé » viennent du seul résumé : texte intégral non accessible, résultats moins détaillés."]
         outcome = ctx.get("evidence_outcome")
-        refused = [r for r in (outcome.rejected if outcome else []) if r["status"] != "no_evidence"]
+        refused = [r for r in (outcome.rejected if outcome else []) if r["status"] not in {"no_evidence", "duplicate"}]
         abstentions = len(outcome.rejected) - len(refused) if outcome else 0
         if refused:
             reasons = Counter(r["reason"] for r in refused)
@@ -1428,7 +1633,7 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
             lines += [f"- {rq} : {', '.join(missing)}" for rq, missing in gaps]
         execution = synthesis.adaptive
         if ctx.get("quality"):  # version validée par le contrôle qualité : affirmations retirées absentes
-            execution = validated_execution(execution, ctx["quality"].removed_evidence_ids)
+            execution = validated_execution(execution, ctx["quality"].removed_evidence_ids, ctx["quality"].kept_added_evidence)
         lines += ["", _demote(build_report_markdown(execution, evidence), 2)]
 
     if ctx.get("quality"):

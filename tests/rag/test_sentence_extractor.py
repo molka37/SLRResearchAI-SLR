@@ -116,3 +116,36 @@ def test_phrases_rapportant_d_autres_travaux_ecartees():
     assert cites_other_work("They also systematically evaluated prompts given to the LLM, like that of Guo et al.")
     assert not cites_other_work("Our approach is feasible with a performance similar to that of Natukunda et al.")
     assert not _is_usable("Outputs are decisions rather than scores 10- 1 2 and LLM confidence is often poorly calibrated.")
+
+
+def test_appel_numerique_garde_quand_la_phrase_porte_sur_l_etude():
+    assert not cites_other_work("Our chatbot reduced MTTR by 25%, compared with 15% reported in [12].")
+    assert not cites_other_work("In this study, the proposed framework outperformed prior baselines [3, 4].")
+    assert cites_other_work("Previous systems reduced MTTR by 20% [12].")
+
+
+from slrresearch.rag.sentence_extractor import SentencePicks  # noqa: E402
+
+
+def test_mode_multiple_un_appel_plusieurs_phrases_exactes():
+    page = ("The chatbot reduced the mean time to repair by 25% compared with the control group in the pilot. "
+            "For the complex task, the reduction reached approximately 30% according to the pilot evaluation. "
+            "The architecture contains three tiers and several agents described in the methods section.")
+    context, chunks = _context(page)
+    model = FakeModel(SentencePicks(picks=[SentencePick(sentence_id=1, answer="MTTR −25 %."),
+                                           SentencePick(sentence_id=1, answer="doublon"),
+                                           SentencePick(sentence_id=2, answer="−30 %."),
+                                           SentencePick(sentence_id=3, answer="hors quota")]))
+    proposals = build_sentence_extractor(model, max_picks=2)("Quel impact ?", context)
+    assert [p.supporting_quote[:20] for p in proposals] == ["The chatbot reduced ", "For the complex task"]
+    assert all(verify_evidence(p, chunks).status == "verified" for p in proposals)
+    assert "jusqu'à 2" in model.structured.prompt
+    assert build_sentence_extractor(FakeModel(SentencePicks(picks=[])), max_picks=2)("q", context) == []
+
+
+def test_prompt_multiple_ne_decrit_pas_la_sortie_comme_du_json():
+    # Régression live : « {sentence_id, answer} » dans le prompt → le modèle écrivait du JSON au lieu d'appeler l'outil.
+    from slrresearch.rag.sentence_extractor import build_prompt
+    context, _ = _context()
+    prompt = build_prompt("q", candidate_sentences(context), max_picks=2)
+    assert "{" not in prompt and "[]" not in prompt and "picks" in prompt

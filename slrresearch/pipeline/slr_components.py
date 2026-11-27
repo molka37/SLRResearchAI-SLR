@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
-from slrresearch.rag.agentic_rag import build_llm_decider
+from slrresearch.rag.agentic_rag import controlled_decider
 from slrresearch.core.config import Settings, build_embeddings, build_model, tune_for_planning
 from slrresearch.core.embeddings import HashingEmbeddings
 from slrresearch.core.cache import DiskCache
@@ -27,13 +27,13 @@ from slrresearch.search.real_tools import build_real_registry
 from slrresearch.quality.quality_agent import build_llm_judge
 from slrresearch.pipeline.slr_quality import build_llm_relevance_checker
 from slrresearch.pipeline.slr_pipeline import (
+    MAX_EVIDENCE_PER_PAIR,
     ScriptedArbiter,
     SLRComponents,
     build_llm_facet_provider,
     console_arbiter,
     grounded_extractor,
     http_pdf_fetcher,
-    hybrid_decider,
     pending_arbiter,
     sequential_policy,
 )
@@ -137,7 +137,9 @@ def build_live_components(
     query_model = JsonFallbackModel(tune_for_planning(build_model(settings), settings.groq_model), cache=cache)
     # « sentence » : le LLM choisit un numéro de phrase (citation toujours exacte).
     # « quote » : ancien mode, le LLM recopie la phrase (échoue souvent avec un petit modèle).
-    extractor = build_sentence_extractor(model) if extractor_mode == "sentence" else build_llm_extractor(model)
+    # Mode « sentence » : jusqu'à MAX_EVIDENCE_PER_PAIR phrases par couple (RQ, étude), en un seul appel.
+    extractor = (build_sentence_extractor(model, max_picks=MAX_EVIDENCE_PER_PAIR) if extractor_mode == "sentence"
+                 else build_llm_extractor(model))
     return SLRComponents(
         model=model,
         query_model=query_model,
@@ -149,11 +151,16 @@ def build_live_components(
         arbiter=console_arbiter if interactive else pending_arbiter,
         screening_model=model if llm_screening else None,
         facet_provider=build_llm_facet_provider(model),
-        decider=hybrid_decider(build_llm_decider(model)),
+        # 2e recherche construite par le programme à partir des facettes manquantes : le décideur LLM
+        # (`hybrid_decider(build_llm_decider(model))`, TD06) coûtait un appel par couple (RQ, étude) pour
+        # produire la même requête. Il reste disponible pour une expérience.
+        decider=controlled_decider,
         use_llm_planner=llm_planner,
         quality_judge=build_llm_judge(model) if llm_judge else None,
         relevance_checker=build_llm_relevance_checker(model) if llm_judge else None,
         derive_concepts=derive_concepts,
         mode="live",
         fixture=False,
+        evidence_per_pair=MAX_EVIDENCE_PER_PAIR if extractor_mode == "sentence" else 1,
+        repair_evidence=True,
     )

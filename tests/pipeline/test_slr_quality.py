@@ -111,3 +111,35 @@ def test_juge_de_pertinence_un_seul_appel_et_ids_inconnus_ignores():
               {"id": "A2", "rq_id": "RQ2", "question": "Q ?", "text": "t", "evidence_quote": "q"}]
     assert build_llm_relevance_checker(model)(claims) == {"A2": "hors sujet"}
     assert len(model.prompts) == 1 and "[A2]" in model.prompts[0]
+
+
+def test_reparation_rag_remplace_l_affirmation_par_une_nouvelle_preuve():
+    def checker(claims):
+        return {"A2": "hors sujet"} if any(c["id"] == "A2" for c in claims) else {}
+
+    asked = []
+
+    def repairer(claim):
+        asked.append(claim["id"])
+        return EvidenceItem(id="E0", rq_id="RQ2", paper_id="P2", text="Reviewers kept the final decision on every record.",
+                            facets=["f"], page=3, finding="Les relecteurs gardent la décision finale sur chaque article.")
+
+    synthesis = _synthesis()
+    outcome = quality_stage(synthesis, EVIDENCE, QUESTIONS[:2], ARTIFACTS, relevance_checker=checker, evidence_repairer=repairer)
+    assert asked == ["A2"]  # une seule tentative par affirmation signalée
+    assert [c["id"] for c in outcome.final_report["claims"]] == ["A1", "A2-r"]
+    assert outcome.final_report["claims"][1]["evidence_ids"] == ["E3"]
+    assert [e.id for e in outcome.kept_added_evidence] == ["E3"] and outcome.removed_evidence_ids == {"E2"}
+    assert outcome.result.state.quality.verdict == "ACCEPT"
+    validated = validated_execution(synthesis.adaptive, outcome.removed_evidence_ids, outcome.kept_added_evidence)
+    text = " ".join(section.content for section in validated.sections)
+    assert "[E2]" not in text and "[E3]" in text and "décision finale" in text
+
+
+def test_reparation_sans_nouvelle_preuve_retire_l_affirmation():
+    def checker(claims):
+        return {"A2": "hors sujet"} if any(c["id"] == "A2" for c in claims) else {}
+
+    outcome = quality_stage(_synthesis(), EVIDENCE, QUESTIONS[:2], ARTIFACTS, relevance_checker=checker,
+                            evidence_repairer=lambda claim: None)
+    assert [c["id"] for c in outcome.final_report["claims"]] == ["A1"] and outcome.added_evidence == []

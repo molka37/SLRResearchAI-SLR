@@ -123,3 +123,80 @@ def test_preuve_issue_du_resume_marquee():
     rq = [SimpleNamespace(identifier="RQ1", question="How accurate is screening sensitivity?")]
     out = evidence_stage([_doc(text)], rq, embeddings=HashingEmbeddings(), extractor=_extractor(text), abstract_only={"P1"})
     assert out.items[0].source == "abstract"
+
+
+# --- Lot 1 RAG : requêtes FR/EN, plusieurs preuves, dédoublonnage ------------------------------------
+
+def test_requetes_de_retrieval_anglaises_tirees_du_plan_quelle_que_soit_la_langue_de_la_rq():
+    from slrresearch.pipeline.slr_pipeline import rq_retrieval_queries
+    from slrresearch.protocol.query_planning import build_query_plan
+    from slrresearch.protocol.query_planning.runner import DEFAULT_TOPIC, SavedResponseModel, load_decomposition, questions_from_texts
+    from pathlib import Path
+    fixture = Path(__file__).parents[1] / "protocol" / "fixtures" / "pdm_live_gpt_oss_20b.json"
+    questions = questions_from_texts(["Q1", "Q2", "Q3"])
+    plan = build_query_plan(SavedResponseModel(load_decomposition(fixture)), DEFAULT_TOPIC, questions)
+    queries = rq_retrieval_queries(questions, plan)
+    assert set(queries) == {"RQ1", "RQ2", "RQ3"} and "Generative AI" in queries["RQ1"][0]
+    assert rq_retrieval_queries(questions, None, {"task": ["maintenance"], "technology": ["LLM"]})["RQ2"] == ["maintenance LLM"]
+    assert rq_retrieval_queries(questions) == {}
+
+
+def test_rq_francaise_retrouve_la_reponse_anglaise_grace_aux_termes_du_plan():
+    text = ("The related literature describes maintenance planning in general terms. " * 3
+            + "Our chatbot reduced the mean time to repair by 25% compared with the control group in the pilot factory.")
+    rq = [SimpleNamespace(identifier="RQ1", question="Quel est l'impact sur le temps de réparation ?")]
+    out = evidence_stage([_doc(text)], rq, embeddings=HashingEmbeddings(), extractor=_extractor(
+        "Our chatbot reduced the mean time to repair by 25% compared with the control group in the pilot factory."),
+        retrieval_queries={"RQ1": ["mean time to repair MTTR reduction"]})
+    assert len(out.items) == 1 and "25%" in out.items[0].text
+
+
+def _multi(quotes):
+    def extract(question, context):
+        import re
+        m = re.search(r"\[PAPER (\S+)\] \[CHUNK (\S+)\] \[PAGE (\d+)\]", context)
+        return [ProposedEvidence(answer=f"réponse {i}", supporting_quote=q, paper_id=m[1], chunk_id=m[2], page=int(m[3]))
+                for i, q in enumerate(quotes)]
+    return extract
+
+
+A = "Sensitivity reached 0.97 and specificity 0.41 when screening abstracts with GPT-4 in this study."
+B = "Workload was reduced by 60 percent for the human reviewers during the screening phase overall."
+
+
+def test_plusieurs_preuves_par_couple_et_phrase_reutilisee_ecartee_si_une_autre_existe():
+    rqs = [SimpleNamespace(identifier="RQ1", question="How accurate is screening?"),
+           SimpleNamespace(identifier="RQ2", question="What about workload?")]
+    out = evidence_stage([_doc(f"{A} {B}")], rqs, embeddings=HashingEmbeddings(), extractor=_multi([A, B]),
+                         max_evidence_per_pair=2)
+    rq1 = [e.text for e in out.items if e.rq_id == "RQ1"]
+    rq2 = [e.text for e in out.items if e.rq_id == "RQ2"]
+    # RQ2 n'a que des phrases déjà retenues pour RQ1 : une seule est gardée, l'autre est un doublon.
+    assert rq1 == [A, B] and rq2 == [A]
+    assert [r["status"] for r in out.rejected] == ["duplicate"]
+
+
+def test_phrase_partagee_gardee_quand_c_est_la_seule_preuve_sinon_doublon_ecarte():
+    rqs = [SimpleNamespace(identifier="RQ1", question="q1"), SimpleNamespace(identifier="RQ2", question="q2")]
+    calls = iter([[A], [A, B]])
+
+    def extract(question, context):
+        return _multi(next(calls))(question, context)
+
+    out = evidence_stage([_doc(f"{A} {B}")], rqs, embeddings=HashingEmbeddings(), extractor=extract, max_evidence_per_pair=2)
+    assert [(e.rq_id, e.text) for e in out.items] == [("RQ1", A), ("RQ2", B)]
+    assert [r["status"] for r in out.rejected] == ["duplicate"]
+
+
+def test_phrases_masquees_absentes_du_contexte_montre_au_modele():
+    from slrresearch.documents.text_cleaning import match_key
+    from slrresearch.pipeline.slr_pipeline import extract_pair_evidence
+    seen = {}
+
+    def extract(question, context):
+        seen["context"] = context
+        return _multi([B])(question, context)
+
+    chunks = [{"paper_id": "P1", "chunk_id": "P1_p1_s1", "page": 1, "text": f"{A} {B}"}]
+    kept, _ = extract_pair_evidence("RQ1", "P1", "q", chunks, extract, hidden_quotes={match_key(A)})
+    assert "Sensitivity reached" not in seen["context"] and [v.supporting_quote for v in kept] == [B]

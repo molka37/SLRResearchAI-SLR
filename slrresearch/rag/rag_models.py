@@ -8,6 +8,7 @@ class Chunk(BaseModel):
     chunk_id: str
     page: int = Field(ge=1)
     text: str = Field(min_length=1)
+    section: str = ""  # résumé, introduction, méthodes, résultats… (vide si inconnue)
 
 
 class ProposedEvidence(BaseModel):

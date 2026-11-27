@@ -139,6 +139,31 @@ Consignes :
     return extract
 
 
+NEAR_QUOTE_RATIO = 0.85  # citation presque exacte (un mot omis, une coquille) : relecture humaine
+
+
+def partial_ratio(short: str, long: str) -> float:
+    """Meilleure similarité entre `short` et une fenêtre de `long` de même longueur.
+
+    Le ratio du TD05 comparait la citation au chunk ENTIER : il vaut au plus 2·|citation| / (|citation| +
+    |chunk|), soit ≤ 0,29 pour 200 caractères dans un chunk de 1 200. Le seuil de 0,60 n'était donc
+    jamais atteint et une citation presque exacte était rejetée au lieu d'être relue.
+    """
+    if not short or not long:
+        return 0.0
+    if len(short) > len(long):
+        short, long = long, short
+    best = 0.0
+    matcher = SequenceMatcher(None, short, long, autojunk=False)
+    for block in matcher.get_matching_blocks():
+        start = max(0, block.b - block.a)
+        window = long[start:start + len(short)]
+        best = max(best, SequenceMatcher(None, short, window, autojunk=False).ratio())
+        if best == 1.0:
+            break
+    return best
+
+
 def _assess_proposal(proposal: ProposedEvidence, chunk: dict | None) -> tuple[str, str]:
     """Politique fournie : transforme la comparaison en statut.
 
@@ -152,8 +177,8 @@ def _assess_proposal(proposal: ProposedEvidence, chunk: dict | None) -> tuple[st
     provenance_ok = proposal.page == chunk["page"] and proposal.paper_id == chunk["paper_id"]
     if quote and quote in source and provenance_ok:
         return "verified", "Citation exacte et provenance cohérente."
-    similarity = SequenceMatcher(None, quote, source).ratio()
-    if quote and (similarity >= 0.60 or quote in source):
+    similarity = partial_ratio(quote, source)
+    if quote and (similarity >= NEAR_QUOTE_RATIO or quote in source):
         return "human_review", "Citation proche ou provenance incohérente."
     return "rejected", "Citation absente du chunk annoncé."
 

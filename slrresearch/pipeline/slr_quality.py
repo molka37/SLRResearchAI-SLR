@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field
 
@@ -32,6 +32,8 @@ QUALITY_BUDGET = 10
 _CLAIM_ID = re.compile(r"Réviser (\S+) :")
 
 Judge = Callable[[dict, QualityReport], QualityReport]
+# affirmation signalée (id, rq_id, evidence_ids, text…) → nouvelle preuve vérifiée (id provisoire) ou None
+EvidenceRepairer = Callable[[dict], "EvidenceItem | None"]
 # claims (id, question, affirmation, citation) → {claim_id: raison} des affirmations hors sujet
 RelevanceChecker = Callable[[list[dict]], dict[str, str]]
 
@@ -148,15 +150,36 @@ def build_writing_artifact(synthesis, evidence: list[EvidenceItem], questions) -
     return {"title": "Note de synthèse SLR", "sections": sections, "claims": claims, "revision_notes": []}
 
 
-def repair_writer(report: dict, quality: QualityReport | None, questions) -> dict:
-    """WritingAgent de réparation : corrige ce que Quality signale, sans rien inventer."""
+def flagged_claim_ids(quality: QualityReport) -> set[str]:
+    """Affirmations que QualityAgent juge non soutenues (constats ou retours « Réviser A2 : … »)."""
+    flagged = {f.claim_id for f in quality.findings if f.status != "supported"}
+    return flagged | {m.group(1) for line in quality.feedback if (m := _CLAIM_ID.search(line))}
+
+
+def repair_writer(report: dict, quality: QualityReport | None, questions,
+                  replacements: dict[str, EvidenceItem] | None = None) -> dict:
+    """WritingAgent de réparation : corrige ce que Quality signale, sans rien inventer.
+
+    Une affirmation signalée est REMPLACÉE si le RAG a trouvé une autre preuve vérifiée pour elle
+    (`replacements`, nouvelle recherche dans la même étude), sinon retirée.
+    """
     if quality is None:
         return report
-    flagged = {f.claim_id for f in quality.findings if f.status != "supported"}
-    flagged |= {m.group(1) for line in quality.feedback if (m := _CLAIM_ID.search(line))}
+    flagged = flagged_claim_ids(quality)
+    replacements = replacements or {}
     notes = list(report.get("revision_notes", []))
-    claims = [c for c in report.get("claims", []) if c["id"] not in flagged]
-    notes += [f"Affirmation {cid} retirée : preuve insuffisante selon QualityAgent." for cid in sorted(flagged)]
+    claims = []
+    for claim in report.get("claims", []):
+        if claim["id"] not in flagged:
+            claims.append(claim)
+        elif (item := replacements.get(claim["id"])) is not None:
+            # Identifiant dérivé, jamais réutilisé : l'avis de pertinence mis en cache ne s'applique pas.
+            new_id = f"{claim['id']}-r"
+            claims.append({"id": new_id, "rq_id": claim["rq_id"], "text": (item.finding or item.text).strip(),
+                           "evidence_ids": [item.id], "evidence_quote": item.text})
+            notes.append(f"Affirmation {claim['id']} remplacée par {new_id} : nouvelle preuve {item.id} trouvée par une nouvelle recherche.")
+        else:
+            notes.append(f"Affirmation {claim['id']} retirée : preuve insuffisante selon QualityAgent.")
     sections = list(report.get("sections", []))
     present = {s["rq_id"] for s in sections}
     for q in questions:
@@ -174,6 +197,13 @@ class QualityOutcome:
     draft: dict
     result: OrchestrationResult
     history: list[QualityReport]
+    added_evidence: list[EvidenceItem] = field(default_factory=list)  # preuves trouvées par la réparation RAG
+
+    @property
+    def kept_added_evidence(self) -> list[EvidenceItem]:
+        """Preuves de réparation encore citées par la note validée."""
+        cited = {eid for c in self.final_report.get("claims", []) for eid in c["evidence_ids"]}
+        return [item for item in self.added_evidence if item.id in cited]
 
     @property
     def final_report(self) -> dict:
@@ -189,25 +219,31 @@ class QualityOutcome:
 _SEGMENT = re.compile(r".*?\[(E\d+)\]\s*", re.S)
 
 
-def validated_execution(execution, removed: set[str]):
+def validated_execution(execution, removed: set[str], added: list[EvidenceItem] | None = None):
     """Synthèse TD07 alignée sur la version validée par Quality : les phrases et preuves retirées
-    disparaissent aussi de la section « Synthèse » du rapport (pas seulement de l'artefact)."""
-    if not removed:
+    disparaissent aussi de la section « Synthèse » du rapport (pas seulement de l'artefact), et les
+    preuves de remplacement trouvées par la réparation RAG y sont ajoutées, dans la section de leur RQ."""
+    added = list(added or [])
+    if not removed and not added:
         return execution
     steps, sections = [], []
     step_by_id = {step.id: step for step in execution.plan.steps}
     for section in execution.sections:
         step = step_by_id[section.step_id]
-        kept_ids = [eid for eid in step.evidence_ids if eid not in removed]
+        extra = [item for item in added if item.rq_id == step.rq_id]
+        added = [item for item in added if item not in extra]  # une preuve ajoutée dans UNE section
+        kept_ids = [eid for eid in step.evidence_ids if eid not in removed] + [item.id for item in extra]
         if not kept_ids:
             continue
         # « phrase [E1] phrase [E2] … texte final sans preuve » : on retire les phrases des preuves retirées.
         matches = list(_SEGMENT.finditer(section.content))
         tail = section.content[matches[-1].end():] if matches else section.content
-        content = "".join(m.group(0) for m in matches if m.group(1) not in removed) + tail
+        kept_text = "".join(m.group(0) for m in matches if m.group(1) not in removed)
+        added_text = "".join(f"{(item.finding or item.text).strip()} [{item.id}] " for item in extra)
+        content = kept_text + added_text + tail
+        citations = [c for c in section.citations if c not in removed] + [i.paper_id for i in extra if i.paper_id not in section.citations]
         steps.append(step.model_copy(update={"evidence_ids": kept_ids}))
-        sections.append(section.model_copy(update={"content": content.strip(),
-                                                   "citations": [c for c in section.citations if c not in removed]}))
+        sections.append(section.model_copy(update={"content": content.strip(), "citations": citations}))
     plan = execution.plan.model_copy(update={"steps": steps + [s for s in execution.plan.steps if s.id not in step_by_id]})
     return execution.model_copy(update={"plan": plan, "sections": sections})
 
@@ -220,10 +256,20 @@ def quality_stage(
     *,
     judge: Judge | None = None,
     relevance_checker: RelevanceChecker | None = None,
+    evidence_repairer: EvidenceRepairer | None = None,
     objective: str = "Produire une note de synthèse SLR dont chaque affirmation est soutenue.",
 ) -> QualityOutcome:
-    """TD08 : Search → Screening → RAG → Writing → Quality, puis réparation routée par Quality."""
+    """TD08 : Search → Screening → RAG → Writing → Quality, puis réparation routée par Quality.
+
+    Avec `evidence_repairer`, la réparation `quality→rag` relance une recherche pour chaque affirmation
+    signalée (une seule tentative par affirmation) ; la preuve trouvée, vérifiée mot pour mot comme les
+    autres, remplace l'affirmation au passage suivant du Writer, puis Quality la réévalue.
+    """
     required_rqs = {q.identifier for q in questions}
+    evidence = list(evidence)  # complétée par les preuves de réparation
+    added: list[EvidenceItem] = []
+    replacements: dict[str, EvidenceItem] = {}
+    attempted: set[str] = set()
     draft = build_writing_artifact(synthesis, evidence, questions)
     history: list[QualityReport] = []
 
@@ -258,20 +304,42 @@ def quality_stage(
 
     def writing(state) -> dict:
         # 1er appel : le brouillon issu du TD07 ; ensuite : réparation guidée par Quality.
-        return draft if "writing" not in state.artifacts else repair_writer(state.report, state.quality, questions)
+        if "writing" not in state.artifacts:
+            return draft
+        return repair_writer(state.report, state.quality, questions, replacements)
+
+    def rag(state) -> dict:
+        # 1er passage : les preuves vérifiées de la chaîne. En réparation : nouvelle recherche pour
+        # chaque affirmation signalée (sans réparateur, le Writer retirera l'affirmation).
+        if state.quality is None or evidence_repairer is None:
+            return artifacts["rag"]
+        claims = {c["id"]: c for c in state.report.get("claims", [])}
+        for claim_id in sorted(flagged_claim_ids(state.quality) - attempted):
+            attempted.add(claim_id)
+            if claim_id not in claims or (found := evidence_repairer(claims[claim_id])) is None:
+                continue
+            item = found.model_copy(update={"id": f"E{_next_evidence_number(evidence)}"})
+            evidence.append(item)
+            added.append(item)
+            state.evidence_ids.append(item.id)
+            replacements[claim_id] = item
+        return {**artifacts["rag"], "repairs": {cid: item.id for cid, item in replacements.items()}}
 
     workers = {
         "search": lambda _state: artifacts["search"],
         "screening": lambda _state: artifacts["screening"],
-        # Le RAG n'est pas relancé (coût) : il retransmet les preuves vérifiées ; c'est le Writer
-        # qui retire ensuite l'affirmation que ces preuves ne soutiennent pas.
-        "rag": lambda _state: artifacts["rag"],
+        "rag": rag,
         "writing": writing,
         "quality": lambda state: state.report,
     }
     state = build_state({}, evidence, objective, budget=QUALITY_BUDGET)
     result = full_supervisor_run(state, workers, evaluate, max_handoffs=QUALITY_MAX_HANDOFFS)
-    return QualityOutcome(draft=draft, result=result, history=history)
+    return QualityOutcome(draft=draft, result=result, history=history, added_evidence=added)
+
+
+def _next_evidence_number(evidence: list[EvidenceItem]) -> int:
+    numbers = [int(item.id[1:]) for item in evidence if re.fullmatch(r"E\d+", item.id)]
+    return max(numbers, default=0) + 1
 
 
 def quality_report_markdown(outcome: QualityOutcome) -> list[str]:

@@ -102,3 +102,20 @@ def test_todo_10_pipeline_ne_transmet_que_le_top_k(monkeypatch):
     result = run_rag(sample_chunks(), "rappel", retriever, extractor, k=1)
     assert "méthode générale" not in seen["context"]
     assert result["evidence"] is expected
+
+
+def test_citation_presque_exacte_envoyee_en_relecture_et_citation_etrangere_rejetee():
+    text = ("Methods were applied to three plants over two years. The maintenance chatbot reduced the mean time "
+            "to repair by 25% in comparison to the control group during the pilot. Further work is planned.")
+    chunk = {"paper_id": "P1", "chunk_id": "P1_p1_s1", "page": 1, "text": text}
+    near = ProposedEvidence(answer="a", supporting_quote="The maintenance chatbot reduced the time to repair by 25% "
+                            "in comparison to the control group during the pilot.", paper_id="P1", chunk_id="P1_p1_s1", page=1)
+    foreign = ProposedEvidence(answer="a", supporting_quote="Generative adversarial networks were trained on "
+                               "synthetic vibration signals.", paper_id="P1", chunk_id="P1_p1_s1", page=1)
+    assert verify_evidence(near, [chunk]).status == "human_review"
+    assert verify_evidence(foreign, [chunk]).status == "rejected"
+
+
+def test_ratio_partiel():
+    from slrresearch.rag.rag_pipeline import partial_ratio
+    assert partial_ratio("abc", "xxabcxx") == 1.0 and partial_ratio("", "abc") == 0.0

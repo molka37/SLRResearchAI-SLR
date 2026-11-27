@@ -135,3 +135,14 @@ def test_todo_8_decideur_llm_utilise_la_sortie_structuree():
 
     state = AdaptiveRAGState(question="q", facets=FACETS)
     assert build_llm_decider(Model())(state).action == "finish"
+
+
+def test_facettes_comparees_sur_des_mots_entiers():
+    facets = [
+        EvidenceFacet(id="ai", label="IA", keywords=["AI"], query_hint="ai"),
+        EvidenceFacet(id="cost", label="Coût", keywords=["cost"], query_hint="cost"),
+        EvidenceFacet(id="pct", label="Pourcentage", keywords=["%"], query_hint="percent"),
+    ]
+    covered, missing = evaluate_facets([candidate("c1", "We maintain the plant; costs fell by 20%.")], facets)
+    # « ai » n'est plus trouvé dans « maintain » ; « cost » couvre « costs » ; « % » n'est plus un mot-clé
+    assert covered == ["cost"] and missing == ["ai", "pct"]

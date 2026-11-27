@@ -29,6 +29,8 @@ python scripts/run_query_planning.py --mock      # query generation only, zero L
 python scripts/run_query_planning.py --live      # real Groq call(s): one in JSON mode (gpt-oss), capped by --max-calls
 python scripts/calculate_metrics.py              # metrics (incl. Cohen's kappa) from a run directory
 python scripts/compare_query_planning.py --live  # before/after query comparison only (up to 4 Groq calls); --replay <dir> = no call
+python scripts/evaluate_rag.py --label "..."  # RAG benchmark (no LLM/network) → data/rag_benchmark/history.jsonl + docs/RAG_METRIQUES.md
+python scripts/replay_rag.py <run_dir> <out.json>  # real RAG-only replay on a live run (~1 Groq call per (RQ, paper)); ask first
 ```
 
 `pytest.ini` sets `pythonpath = .` and `testpaths = tests`. There is no linter/formatter configured.
@@ -76,6 +78,19 @@ does not depend on `synthesis/`). To add a stage: new sub-package, wired in `pip
   lexical. Every evidence quote is verified verbatim against its source before acceptance
   (`grounded_extractor`), so correctness does not depend on retrieval quality.
 - LLM screening runs in parallel (`screening_stage(..., max_workers=4)`); human arbitration stays sequential.
+
+### RAG (`rag/`, wired in `slr_pipeline.evidence_stage`)
+
+- Chunks are windows of whole sentences (`rag/chunking.py`, ids `…_p3_s4`) carrying a detected `section`;
+  retrieval scores are weighted by section (`SECTION_WEIGHTS`).
+- Agent tools (`evidence_tools`): `lexical` = BM25 (`rag/retrieval.py`, FR+EN stopwords, accent folding, light
+  stemming) over the RQ **plus** English queries from the query plan (`rq_retrieval_queries`) and facet hints,
+  fused by RRF — RQs may be French or English; `semantic` = injected embeddings. Scores are normalised to [0, 1].
+- Live: programmatic decider (`controlled_decider`), sentence extractor with `max_picks=2` (one call, list of
+  proposals), cross-RQ duplicate rule (`extract_pair_evidence`), and a real `quality→rag` repair
+  (`make_evidence_repairer` → `quality_stage(evidence_repairer=...)`).
+- **Measure every RAG change**: `python scripts/evaluate_rag.py --label "..."` (oracle replaces the LLM; benchmark
+  in `data/rag_benchmark/benchmark.json`, FR and EN questions); keep the history. Details: `docs/AMELIORATION_RAG.md`.
 
 ### Query planning (`protocol/query_planning/`)
 

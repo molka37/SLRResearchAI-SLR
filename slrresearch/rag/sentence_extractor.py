@@ -57,6 +57,12 @@ class SentencePick(BaseModel):
     answer: str = Field(default="", description="1 à 2 phrases qui répondent à la question, à partir de cette phrase.")
 
 
+class SentencePicks(BaseModel):
+    """Réponse du modèle en mode multiple : jusqu'à N phrases distinctes (liste vide = aucune ne convient)."""
+
+    picks: list[SentencePick] = Field(default_factory=list, description="Phrases retenues, la meilleure d'abord.")
+
+
 @dataclass(frozen=True)
 class Candidate:
     number: int
@@ -84,9 +90,24 @@ _CONTEXT_START = re.compile(r"^(?:They|Their|These authors|Those authors|He|She)
 _INLINE_CALLS = re.compile(r"\b\d{1,3}\s?[-–]\s?\d(?:\s\d)+\b")
 
 
+# La phrase parle de L'ÉTUDE elle-même : un appel « [12] » y sert à comparer, pas à rapporter un autre travail.
+_OWN_WORK = re.compile(
+    r"(?<!\w)(?:we|our|ours|this (?:study|paper|work|article|research|investigation)|the present (?:study|work|paper)"
+    r"|the proposed (?:method|approach|framework|model|system)|in this (?:study|paper|work))(?!\w)",
+    re.I,
+)
+
+
 def cites_other_work(sentence: str) -> bool:
-    """Vrai pour une phrase de contexte qui rapporte le résultat d'un autre article."""
-    return bool(_BRACKET_CITATION.search(sentence) or _CONTEXT_START.match(sentence))
+    """Vrai pour une phrase de contexte qui rapporte le résultat d'un autre article.
+
+    Une phrase avec un appel numérique « [36] » est écartée, SAUF si elle porte sur l'étude elle-même
+    (« Our model reduced downtime by 23 %, compared with 15 % in [12] ») : c'est alors un résultat de
+    l'article, que l'ancien filtre faisait disparaître.
+    """
+    if _CONTEXT_START.match(sentence):
+        return True
+    return bool(_BRACKET_CITATION.search(sentence)) and not _OWN_WORK.search(sentence)
 
 
 def trim_noise(sentence: str) -> str:
@@ -152,29 +173,47 @@ def candidate_sentences(context: str, limit: int = MAX_SENTENCES) -> list[Candid
     return candidates
 
 
-def build_prompt(question: str, candidates: list[Candidate]) -> str:
+def build_prompt(question: str, candidates: list[Candidate], max_picks: int = 1) -> str:
     listing = "\n".join(f"[{c.number}] {c.text}" for c in candidates)
-    return f"""Tu aides à extraire UNE preuve d'un article scientifique (en anglais).
+    if max_picks > 1:
+        what = f"jusqu'à {max_picks} preuves DISTINCTES"
+        choose = (f"Choisis au plus {max_picks} NUMÉROS de phrases qui répondent à la question, la meilleure d'abord ;\n"
+                  "une 2e phrase seulement si elle apporte un AUTRE résultat ou un autre aspect (pas une redite).")
+        # Ne pas décrire la sortie comme du JSON (« liste d'objets {sentence_id, answer} ») : gpt-oss l'écrivait
+        # alors en texte au lieu d'appeler l'outil (400 tool_use_failed sur 18 couples sur 18, live du 27/11/2026).
+        output = "Remplis le champ picks avec les phrases retenues (numéro et réponse) ; laisse-le vide si aucune ne répond."
+        none = "- Si AUCUNE phrase ne répond à la question, laisse picks vide : c'est préférable à une phrase hors sujet."
+    else:
+        what, output = "UNE preuve", "Réponds par sentence_id (un entier) et answer."
+        choose = "Choisis le NUMÉRO de la phrase qui répond le mieux à la question."
+        none = ("- Si AUCUNE phrase ne répond à la question, réponds sentence_id = 0 : c'est préférable à une\n"
+                "  phrase hors sujet.")
+    return f"""Tu aides à extraire {what} d'un article scientifique (en anglais).
 Question de recherche : {question}
 
 Voici des phrases extraites de l'article, numérotées :
 {listing}
 
-Choisis le NUMÉRO de la phrase qui répond le mieux à la question.
+{choose}
 - Préfère un RÉSULTAT chiffré (sensibilité, rappel, précision, temps, coût…) ou une conclusion
   des auteurs SUR LEUR PROPRE ÉTUDE ; évite le contexte général et les phrases de méthode.
 - Une phrase qui résume un AUTRE travail (titre d'article cité, « previous studies showed… »)
   n'est pas une preuve de cet article.
-- Si AUCUNE phrase ne répond à la question, réponds sentence_id = 0 : c'est préférable à une
-  phrase hors sujet.
+{none}
 - answer : 1 à 2 phrases en français, fidèles à la phrase choisie : garde les chiffres exacts,
   n'ajoute ni comparaison, ni généralisation, ni interprétation (« biais », « amélioration »…)
   que la phrase ne contient pas.
-Réponds par sentence_id (un entier) et answer."""
+{output}"""
 
 
-def build_sentence_extractor(model) -> Callable[[str, str], ProposedEvidence]:
-    """Extracteur compatible avec `evidence_stage` : (question, contexte) -> ProposedEvidence."""
+def build_sentence_extractor(model, max_picks: int = 1) -> Callable[[str, str], "ProposedEvidence | list[ProposedEvidence]"]:
+    """Extracteur compatible avec `evidence_stage` : (question, contexte) -> ProposedEvidence.
+
+    Avec `max_picks > 1`, le modèle choisit jusqu'à N phrases en UN appel et l'extracteur renvoie une
+    liste (vide = abstention). Chaque citation reste, par construction, une phrase exacte du contexte.
+    """
+    if max_picks > 1:
+        return _build_multi_extractor(model, max_picks)
     structured = model.with_structured_output(SentencePick)
 
     def extract(question: str, context: str) -> ProposedEvidence:
@@ -200,5 +239,35 @@ def build_sentence_extractor(model) -> Callable[[str, str], ProposedEvidence]:
             chunk_id=chosen.chunk_id,
             page=chosen.page,
         )
+
+    return extract
+
+
+def _build_multi_extractor(model, max_picks: int) -> Callable[[str, str], list[ProposedEvidence]]:
+    structured = model.with_structured_output(SentencePicks)
+
+    def extract(question: str, context: str) -> list[ProposedEvidence]:
+        if not BLOCK.search(context):
+            raise ValueError("Contexte sans passage exploitable")
+        candidates = candidate_sentences(context)
+        if not candidates:
+            return []
+        try:
+            picks = SentencePicks.model_validate(structured.invoke(build_prompt(question, candidates, max_picks))).picks
+        except ValueError:
+            return []
+        by_number = {c.number: c for c in candidates}
+        chosen: list[ProposedEvidence] = []
+        for pick in picks:
+            candidate = by_number.get(pick.sentence_id)  # 0 ou numéro inexistant : ignoré
+            if candidate is None or any(p.supporting_quote == candidate.text for p in chosen):
+                continue
+            chosen.append(ProposedEvidence(
+                answer=pick.answer.strip() or candidate.text, supporting_quote=candidate.text,
+                paper_id=candidate.paper_id, chunk_id=candidate.chunk_id, page=candidate.page,
+            ))
+            if len(chosen) >= max_picks:
+                break
+        return chosen
 
     return extract

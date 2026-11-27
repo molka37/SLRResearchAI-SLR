@@ -208,6 +208,29 @@ def calculate_metrics(run_dir: Path) -> dict:
         "rq_coverage": rq_rows,
     }
 
+    # Indicateurs du RAG, comparables d'un run à l'autre (impact des changements : docs/RAG_METRIQUES.md
+    # pour le banc hors ligne, ces valeurs pour les runs réels).
+    traces = evidence_data.get("traces", [])
+    quotes_by_text: dict[str, set] = {}
+    for item in evidence:
+        quotes_by_text.setdefault(" ".join((item.get("text") or "").split()).casefold(), set()).add(item.get("rq_id"))
+    downloaded_ids = {d.get("paper_id") for d in documents if d.get("status") == "downloaded"}
+    fulltext_pairs = [t for t in traces if t.get("paper_id") in downloaded_ids]
+    fulltext_answered = {(i.get("rq_id"), i.get("paper_id")) for i in evidence if i.get("source") == "fulltext"}
+    evidence_metrics["rag"] = {
+        "pairs_evaluated": len(traces),
+        "abstained_pairs": sum(r.get("status") == "no_evidence" for r in rejected),
+        "abstention_rate": safe_rate(sum(r.get("status") == "no_evidence" for r in rejected), len(traces)),
+        "verification_rejections": sum(r.get("status") in {"rejected", "human_review"} for r in rejected),
+        "duplicates_discarded": sum(r.get("status") == "duplicate" for r in rejected),
+        "quotes_shared_across_rqs": sum(len(rqs) > 1 for rqs in quotes_by_text.values()),
+        "evidence_per_fulltext_document": safe_rate(evidence_metrics["fulltext_evidence"], fulltext_retrieved),
+        "fulltext_pairs": len(fulltext_pairs),
+        "fulltext_pairs_with_evidence_rate": safe_rate(len(fulltext_answered), len(fulltext_pairs)),
+        "budget_exhausted_rate": safe_rate(sum(t.get("status") == "budget_exhausted" for t in traces), len(traces)),
+        "repaired_evidence": flow.get("evidence_repaired", 0) or 0,
+    }
+
     # --------------------------------------------------
     # 5. Qualité de la synthèse
     # --------------------------------------------------

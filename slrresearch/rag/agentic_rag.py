@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from functools import lru_cache
 from typing import Callable
 
 from slrresearch.rag.agentic_rag_models import (
@@ -18,18 +20,32 @@ RetrieverTool = Callable[[list[Chunk], str, int], list[dict]]
 Decider = Callable[[AdaptiveRAGState], RetrievalAction]
 
 
+@lru_cache(maxsize=4096)
+def keyword_pattern(keyword: str) -> re.Pattern | None:
+    """Mot-clé → motif sur mots entiers, ou None s'il n'a ni lettre ni chiffre (« % » couvrait tout).
+
+    Le test par sous-chaîne du TD06 trouvait « ai » dans « maintain » et « cost » dans « accost ».
+    Un mot-clé de 4 caractères ou plus accepte une terminaison courte (« cost » → « costs », « costly ») ;
+    un sigle court (« AI », « F1 ») doit apparaître tel quel.
+    """
+    keyword = " ".join(keyword.casefold().split())
+    if not any(ch.isalnum() for ch in keyword):
+        return None
+    suffix = r"\w{0,4}" if len(keyword) >= 4 and keyword[-1].isalpha() else ""
+    return re.compile(rf"(?<!\w){re.escape(keyword)}{suffix}(?!\w)")
+
+
 def evaluate_facets(
     candidates: list[dict], facets: list[EvidenceFacet]
 ) -> tuple[list[str], list[str]]:
     """Évalue la couverture des aspects attendus dans les passages récupérés."""
     # CORRECTION TODO 1 — La seule valeur manquante était facet.id.
-    corpus = " ".join(item["text"] for item in candidates).casefold()
+    corpus = " ".join(" ".join(item["text"].split()) for item in candidates).casefold()
     covered = []
     missing = []
     for facet in facets:
-        is_covered = any(
-            keyword.casefold() in corpus for keyword in facet.keywords
-        )
+        patterns = [p for p in map(keyword_pattern, facet.keywords) if p is not None]
+        is_covered = any(pattern.search(corpus) for pattern in patterns)
         destination = covered if is_covered else missing
         destination.append(facet.id)  # CORRECTION TODO 1
     return covered, missing
