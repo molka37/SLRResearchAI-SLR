@@ -1,6 +1,9 @@
 import json
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+
+import pytest
 from types import SimpleNamespace
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -147,6 +150,25 @@ def test_ecritures_concurrentes_sures(tmp_path):
     assert len(results) == 40
     for file in tmp_path.rglob("*.json"):
         assert "value" in json.loads(file.read_text(encoding="utf-8"))
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+@pytest.mark.parametrize("failures, stored", [(2, True), (99, False)])
+def test_remplacement_refuse_est_retente_sans_laisser_de_tmp(tmp_path, monkeypatch, failures, stored):
+    """Simule le refus d'accès de Windows, sur toutes les plateformes."""
+    real_replace, calls = os.replace, []
+
+    def flaky(source, target):
+        calls.append(1)
+        if len(calls) <= failures:
+            raise PermissionError(13, "Accès refusé")
+        real_replace(source, target)
+
+    monkeypatch.setattr("slrresearch.core.cache.os.replace", flaky)
+    monkeypatch.setattr("slrresearch.core.cache.time.sleep", lambda seconds: None)
+    cache = DiskCache(tmp_path)
+    cache.set(cache.key("p"), "réponse")  # ne lève jamais
+    assert cache.get(cache.key("p")) == ("réponse" if stored else None)
     assert not list(tmp_path.rglob("*.tmp"))
 
 

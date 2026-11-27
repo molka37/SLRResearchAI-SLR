@@ -33,8 +33,7 @@ python scripts/compare_query_planning.py --live  # before/after query comparison
 
 `pytest.ini` sets `pythonpath = .` and `testpaths = tests`. There is no linter/formatter configured.
 `--offline` and `data/course_artifacts/` exist only for tests/CI; they are not exposed in the UI.
-`tests/core/test_llm_cache.py::test_ecritures_concurrentes_sures` fails on this Windows machine (leftover
-`.tmp` files after concurrent cache writes). Live runs consume the user's Groq quota: prefer `--mock`/`--saved`/
+Live runs consume the user's Groq quota: prefer `--mock`/`--saved`/
 `--replay`, and ask before spending tokens.
 
 ## Architecture
@@ -70,6 +69,8 @@ does not depend on `synthesis/`). To add a stage: new sub-package, wired in `pip
   fallback for `with_structured_output`, retries (`core/retry.py`: exponential backoff + jitter on 429/5xx,
   honours `Retry-After`), and an optional disk cache (`core/cache.py`, `.cache/llm/`, key = model + schema +
   exact prompt; only successful responses stored). Changing a prompt therefore invalidates its cache entry.
+  On Windows `os.replace` is refused while another thread reads or replaces the file: keep cache file access
+  behind `DiskCache._io_lock`.
   A text response that the caller cannot parse should be evicted with `JsonFallbackModel.forget(prompt)`.
 - Embeddings are an in-memory hashing implementation (`core/embeddings.py`) — retrieval is effectively
   lexical. Every evidence quote is verified verbatim against its source before acceptance
