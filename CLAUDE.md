@@ -85,7 +85,9 @@ RQ-driven query generation: decomposition into concepts/facets → boolean query
 - Live runs use the plan by default; `derive_concepts` (historical two-list method) is only the fallback when
   planning raises. Offline runs never build a plan. `plan_screening_terms` feeds the rule screening with
   topic-query terms of 4+ characters (the filter matches substrings).
-- `build_topic_query` adds a domain anchor when the RQs share fewer than two essential concepts.
+- `build_topic_query` adds a domain anchor when the RQs share fewer than two essential concepts: the phrase
+  found in a majority of RQs, otherwise a single task concept. Never OR-merge several concepts there (sector
+  lists made the topic query far too broad).
 - `planned_searches` (`slr_pipeline.py`) runs the topic query on every engine plus one query per RQ on
   OpenAlex (`focused` = topic query AND an OR group of RQ-specific terms), targeting ~30 raw results to limit
   LLM screening cost. The other query types are recorded in the plan but not executed. The `focused` type is

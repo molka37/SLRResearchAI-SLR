@@ -208,29 +208,41 @@ def _contains(term: str, phrase: str) -> bool:
 def domain_anchor(maps: list[RQConceptMap], taken: list[Concept]) -> Concept | None:
     """Groupe « domaine » qui complète une requête transversale réduite à moins de deux concepts.
 
-    1. Expression de domaine récurrente : un terme d'au moins deux mots retrouvé (même à l'intérieur d'une
-       expression plus longue, quel que soit le rôle du concept) dans CHAQUE RQ.
-    2. Sinon, union des concepts de tâche et de contexte (groupe OR : élargit, n'exclut aucune RQ)."""
+    1. Expression de domaine récurrente : le terme d'au moins deux mots retrouvé (même à l'intérieur d'une
+       expression plus longue, quel que soit le rôle du concept) dans le plus de RQ, à condition de couvrir la
+       MAJORITÉ d'entre elles.
+    2. Sinon UN SEUL concept : la tâche essentielle, à défaut une autre tâche, à défaut un contexte. Les
+       concepts ne sont jamais réunis : un OU de secteurs (« energy », « automotive »…) élargit trop."""
     taken_terms = {normalize(t) for c in taken for t in c.terms}
     candidates = [
         c for m in maps for c in m.concepts
         if c.facet not in _RELAXABLE_FACETS | {ConceptFacet.TECHNOLOGY}
         and not any(_overlap(c, used) for used in taken)
     ]
-    for concept in candidates:
-        recurring = [
-            t for t in concept.terms
-            if len(normalize(t).split()) >= 2 and normalize(t) not in taken_terms
-            and all(any(_contains(other, t) for c in m.concepts for other in c.terms) for m in maps)
-        ]
-        if recurring:
-            return concept.model_copy(update={
-                "label": recurring[0], "role": ConceptRole.ESSENTIAL, "terms": _dedupe(recurring + concept.terms),
-            })
-    domain = [c for c in candidates if c.facet in {ConceptFacet.TASK, ConceptFacet.CONTEXT}]
-    if not domain:
+
+    def coverage(term: str) -> int:
+        """Nombre de RQ dont un concept contient ce terme."""
+        return sum(any(_contains(other, term) for c in m.concepts for other in c.terms) for m in maps)
+
+    scored = [
+        (coverage(t), concept, t) for concept in candidates for t in concept.terms
+        if len(normalize(t).split()) >= 2 and normalize(t) not in taken_terms
+    ]
+    best = max((score for score, _, _ in scored), default=0)
+    if best * 2 > len(maps):
+        concept = next(c for score, c, _ in scored if score == best)  # premier ex aequo : ordre des RQ
+        recurring = [t for score, c, t in scored if c is concept and score == best]
+        return concept.model_copy(update={
+            "label": recurring[0], "role": ConceptRole.ESSENTIAL, "terms": _dedupe(recurring + concept.terms),
+        })
+    tasks = [c for c in candidates if c.facet == ConceptFacet.TASK]
+    ranked = (
+        [c for c in tasks if c.role == ConceptRole.ESSENTIAL] + tasks
+        + [c for c in candidates if c.facet == ConceptFacet.CONTEXT]
+    )
+    if not ranked:
         return None
-    return domain[0].model_copy(update={"role": ConceptRole.ESSENTIAL, "terms": _merged_group(domain)})
+    return ranked[0].model_copy(update={"role": ConceptRole.ESSENTIAL, "terms": general_terms(ranked[0])})
 
 
 def build_topic_query(maps: list[RQConceptMap]) -> tuple[PlannedQuery, str, list[str]]:

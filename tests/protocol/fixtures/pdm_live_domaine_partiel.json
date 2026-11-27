@@ -1,0 +1,236 @@
+{
+  "rqs": [
+    {
+      "rq_id": "RQ1",
+      "question": "Does generative AI improve predictive failure prediction accuracy?",
+      "concepts": [
+        {
+          "label": "Generative AI",
+          "facet": "technology",
+          "role": "essential",
+          "terms": [
+            "Generative AI",
+            "Generative Artificial Intelligence",
+            "GAN",
+            "Generative Adversarial Network",
+            "Diffusion Model",
+            "Diffusion Models"
+          ],
+          "specialized_terms": [
+            "GAN",
+            "Diffusion Model"
+          ]
+        },
+        {
+          "label": "Predictive Failure Prediction",
+          "facet": "task",
+          "role": "essential",
+          "terms": [
+            "Predictive Failure Prediction",
+            "Failure Prediction",
+            "Predictive Maintenance",
+            "Predictive Fault Detection"
+          ],
+          "specialized_terms": [
+            "Fault Prediction",
+            "Failure Forecasting"
+          ]
+        },
+        {
+          "label": "Prediction Accuracy",
+          "facet": "outcome",
+          "role": "essential",
+          "terms": [
+            "Prediction Accuracy",
+            "Accuracy",
+            "Prediction Accuracy Metric",
+            "Prediction Accuracy Score"
+          ],
+          "specialized_terms": [
+            "F1 Score",
+            "Precision",
+            "Recall",
+            "AUC"
+          ]
+        },
+        {
+          "label": "Traditional Predictive Maintenance",
+          "facet": "baseline",
+          "role": "complementary",
+          "terms": [
+            "Traditional Predictive Maintenance",
+            "Predictive Maintenance",
+            "Condition-Based Maintenance",
+            "Reliability-Centered Maintenance"
+          ],
+          "specialized_terms": [
+            "Statistical Modeling",
+            "Regression",
+            "Time Series Forecasting"
+          ]
+        }
+      ]
+    },
+    {
+      "rq_id": "RQ2",
+      "question": "What are the economic and operational impacts of generative AI compared with traditional predictive maintenance approaches?",
+      "concepts": [
+        {
+          "label": "Generative AI",
+          "facet": "technology",
+          "role": "essential",
+          "terms": [
+            "Generative AI",
+            "Generative Artificial Intelligence",
+            "GAN",
+            "Generative Adversarial Network",
+            "Diffusion Model",
+            "Diffusion Models"
+          ],
+          "specialized_terms": [
+            "GAN",
+            "Diffusion Model"
+          ]
+        },
+        {
+          "label": "Economic Impact",
+          "facet": "outcome",
+          "role": "essential",
+          "terms": [
+            "Economic Impact",
+            "Cost Savings",
+            "Return on Investment",
+            "ROI",
+            "Total Cost of Ownership",
+            "TCO"
+          ],
+          "specialized_terms": [
+            "Cost-Benefit Analysis",
+            "Economic Evaluation"
+          ]
+        },
+        {
+          "label": "Operational Impact",
+          "facet": "outcome",
+          "role": "essential",
+          "terms": [
+            "Operational Impact",
+            "Operational Efficiency",
+            "Downtime Reduction",
+            "Mean Time Between Failures",
+            "MTBF",
+            "Mean Time To Repair",
+            "MTTR"
+          ],
+          "specialized_terms": [
+            "Reliability Improvement",
+            "Availability"
+          ]
+        },
+        {
+          "label": "Traditional Predictive Maintenance",
+          "facet": "baseline",
+          "role": "complementary",
+          "terms": [
+            "Traditional Predictive Maintenance",
+            "Predictive Maintenance",
+            "Condition-Based Maintenance",
+            "Reliability-Centered Maintenance"
+          ],
+          "specialized_terms": [
+            "Statistical Modeling",
+            "Regression",
+            "Time Series Forecasting"
+          ]
+        },
+        {
+          "label": "Industrial Sector",
+          "facet": "context",
+          "role": "contextual",
+          "terms": [
+            "Industrial Sector",
+            "Manufacturing",
+            "Energy",
+            "Oil and Gas",
+            "Automotive",
+            "Aerospace",
+            "Industrial Equipment"
+          ],
+          "specialized_terms": [
+            "Industrial Machinery",
+            "Process Industry"
+          ]
+        }
+      ]
+    },
+    {
+      "rq_id": "RQ3",
+      "question": "How can generative AI generate synthetic failure data to improve the robustness of predictive maintenance models?",
+      "concepts": [
+        {
+          "label": "Generative AI",
+          "facet": "technology",
+          "role": "essential",
+          "terms": [
+            "Generative AI",
+            "Generative Artificial Intelligence",
+            "GAN",
+            "Generative Adversarial Network",
+            "Diffusion Model",
+            "Diffusion Models"
+          ],
+          "specialized_terms": [
+            "GAN",
+            "Diffusion Model"
+          ]
+        },
+        {
+          "label": "Synthetic Failure Data",
+          "facet": "data",
+          "role": "essential",
+          "terms": [
+            "Synthetic Failure Data",
+            "Synthetic Fault Data",
+            "Simulated Failure Data",
+            "Generated Failure Data",
+            "Synthetic Failure Samples"
+          ],
+          "specialized_terms": [
+            "GAN-generated Data",
+            "Diffusion-generated Data"
+          ]
+        },
+        {
+          "label": "Model Robustness",
+          "facet": "outcome",
+          "role": "essential",
+          "terms": [
+            "Model Robustness",
+            "Robustness",
+            "Model Generalization",
+            "Model Performance Under Data Scarcity"
+          ],
+          "specialized_terms": [
+            "Generalization Gap",
+            "Adversarial Robustness"
+          ]
+        },
+        {
+          "label": "Traditional Data Augmentation",
+          "facet": "baseline",
+          "role": "complementary",
+          "terms": [
+            "Traditional Data Augmentation",
+            "Data Augmentation",
+            "Synthetic Data Generation",
+            "Simulation-based Data"
+          ],
+          "specialized_terms": [
+            "Monte Carlo Simulation",
+            "Physics-based Simulation"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -176,3 +176,30 @@ def test_pipeline_n_extrait_les_anciens_concepts_qu_en_repli(plan, tmp_path, mon
 def test_termes_de_screening_sans_sigles_trop_courts(plan):
     terms = slr_pipeline.plan_screening_terms(plan)["topic"]
     assert "Predictive Maintenance" in terms and "GAN" not in terms
+
+
+PARTIAL = Path(__file__).parent / "fixtures" / "pdm_live_domaine_partiel.json"
+
+
+def test_domaine_present_dans_la_majorite_des_rq_sans_ajouter_de_secteurs():
+    """Réponse réelle où RQ3 ne cite pas la maintenance prédictive : le repli réunissait tous les secteurs."""
+    payload = load_decomposition(PARTIAL)
+    questions = questions_from_texts([rq["question"] for rq in payload["rqs"]])
+    legacy = to_legacy_queries(build_query_plan(SavedResponseModel(payload), DEFAULT_TOPIC, questions))
+    assert legacy["crossref"] == "Generative AI Predictive Maintenance"
+    for sector in ("Energy", "Automotive", "Aerospace", "Oil and Gas", "Manufacturing"):
+        assert sector not in legacy["openalex"]
+
+
+def test_repli_de_domaine_prend_un_seul_concept_et_prefere_la_tache():
+    sectors = Concept(label="sectors", facet=F.CONTEXT, role=ConceptRole.CONTEXTUAL, terms=["energy", "automotive"])
+    maps = [
+        RQConceptMap(rq_id="RQ1", question="Q1", concepts=[
+            _concept("llm", F.TECHNOLOGY, ["large language models"]), sectors]),
+        RQConceptMap(rq_id="RQ2", question="Q2", concepts=[
+            _concept("llm", F.TECHNOLOGY, ["large language models"]), _concept("triage", F.TASK, ["ticket triage"])]),
+        RQConceptMap(rq_id="RQ3", question="Q3", concepts=[
+            _concept("llm", F.TECHNOLOGY, ["large language models"]), _concept("routing", F.TASK, ["call routing"])]),
+    ]
+    query = to_legacy_queries(build_query_plan_from_maps("t", maps))["openalex"]
+    assert query == '("large language models") AND ("ticket triage")'
