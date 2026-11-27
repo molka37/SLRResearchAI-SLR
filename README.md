@@ -13,6 +13,8 @@ cp .env.example .env        # renseigner GROQ_API_KEY (ou la saisir dans l'inter
 streamlit run app.py
 ```
 
+Sous Windows (PowerShell), l'environnement s'active avec `.venv\Scripts\Activate.ps1`.
+
 - **LLM : Groq uniquement** (`GROQ_API_KEY`, `GROQ_MODEL`). Aucun service local à démarrer.
 - **Embeddings : en mémoire** (`core/embeddings.py`), sans modèle ni service. La recherche de passages est
   lexicale ; chaque preuve est de toute façon vérifiée mot pour mot dans sa source avant d'être acceptée.
@@ -33,13 +35,41 @@ Chaque analyse est écrite dans `runs/<horodatage>-live/` (historique rechargeab
 
 | Agent | Rôle |
 |---|---|
-| Cadrage | questions de recherche et requêtes à partir du sujet |
+| Cadrage | questions de recherche, puis [requêtes pilotées par ces questions](#requêtes-de-recherche) |
 | Recherche | OpenAlex, Crossref, Semantic Scholar |
 | Sélection | filtre à règles, analyse LLM, validation humaine en cas de doute |
 | Documents | textes intégraux en accès libre (repli sur le résumé) |
 | Preuves | citations vérifiées mot pour mot dans la source |
 | Synthèse | plan puis rédaction à partir des seules preuves vérifiées |
 | Qualité | contrôle de chaque affirmation, correction de ce qui n'est pas soutenu |
+
+## Requêtes de recherche
+
+En mode live, les requêtes sont construites à partir de **chaque question de recherche** :
+
+1. Le LLM décompose chaque RQ en concepts (synonymes, sigles, rôle essentiel / complémentaire / contextuel).
+2. Du code Python, sans LLM, construit les requêtes (`core`, `broad`, `technical`, `methodological`,
+   `application`, `focused`, et une version française quand les termes le permettent).
+3. Un validateur contrôle la syntaxe booléenne, les concepts essentiels, les termes génériques et la redondance.
+
+Seule une partie du plan est exécutée : la **requête principale** (technologie et domaine) sur les trois bases,
+puis **une requête `focused` par RQ** sur OpenAlex (requête principale ET au moins un terme propre à la RQ).
+La cible est d'environ 30 résultats bruts, pour limiter le nombre d'articles envoyés au screening LLM.
+Le plan complet est enregistré dans `artifacts/search_plan.json`.
+
+- Le plan demande **un appel au LLM**. S'il échoue, le pipeline revient à l'ancienne méthode (appel supplémentaire).
+- Pour les modèles `gpt-oss`, le planificateur utilise le mode JSON de Groq, 8 192 jetons de sortie au plus et un
+  raisonnement `low` (`tune_for_planning` dans `core/config.py`).
+
+Tester **uniquement** cette partie :
+
+```bash
+python scripts/run_query_planning.py --mock      # aucun appel
+python scripts/run_query_planning.py --live      # appel Groq réel (--topic, --rq répétable)
+python scripts/compare_query_planning.py --live  # avant / après, avec volumes OpenAlex
+```
+
+Mesures et limites : [docs/AMELIORATION_REQUETES.md](docs/AMELIORATION_REQUETES.md).
 
 ## Architecture
 
@@ -57,6 +87,7 @@ seul `pipeline/` les connaît tous et fait les adaptateurs de handoff.
 │   │   └── references.py  prisma.py  agreement.py
 │   ├── protocol/               # questions de recherche + plan de recherche
 │   │   ├── research_questions.py   search_plan.py   handoff.py
+│   │   └── query_planning/  # décomposition des RQ → construction → validation des requêtes
 │   ├── search/                 # agent ReAct contrôlé + outils bibliographiques
 │   │   ├── contracts.py   tools.py   real_tools.py   runtime.py
 │   │   ├── policies.py    react_agent.py   workflow.py   demo.py
@@ -79,6 +110,7 @@ seul `pipeline/` les connaît tous et fait les adaptateurs de handoff.
 ├── data/course_artifacts/      # artefacts du cours (entrées du mode offline et des tests)
 ├── docs/PIPELINE.md            # détail des handoffs TD à TD
 ├── app.py                      # interface Streamlit (streamlit run app.py)
+├── scripts/                    # métriques, test isolé et comparaison des requêtes
 ├── tests/                      # miroir de slrresearch/ : core, protocol, search, screening, rag, synthesis, pipeline, reporting, ui
 └── runs/                       # sorties générées (ignoré par git)
 ```

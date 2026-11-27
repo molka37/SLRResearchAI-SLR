@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from slrresearch.rag.agentic_rag import build_llm_decider
-from slrresearch.core.config import Settings, build_embeddings, build_model
+from slrresearch.core.config import Settings, build_embeddings, build_model, tune_for_planning
 from slrresearch.core.embeddings import HashingEmbeddings
 from slrresearch.core.cache import DiskCache
 from slrresearch.core.llm import JsonFallbackModel
@@ -132,12 +132,15 @@ def build_live_components(
     cache_dir: Path | None = None,
 ) -> SLRComponents:
     settings = settings or Settings()
-    model = JsonFallbackModel(build_model(settings), cache=DiskCache(cache_dir) if cache_dir else None)
+    cache = DiskCache(cache_dir) if cache_dir else None
+    model = JsonFallbackModel(build_model(settings), cache=cache)
+    query_model = JsonFallbackModel(tune_for_planning(build_model(settings), settings.groq_model), cache=cache)
     # « sentence » : le LLM choisit un numéro de phrase (citation toujours exacte).
     # « quote » : ancien mode, le LLM recopie la phrase (échoue souvent avec un petit modèle).
     extractor = build_sentence_extractor(model) if extractor_mode == "sentence" else build_llm_extractor(model)
     return SLRComponents(
         model=model,
+        query_model=query_model,
         registry=build_real_registry(),
         decide_factory=sequential_policy,  # chaque moteur une fois : le LLM boucle sur OpenAlex (9×) sans jamais appeler Crossref/S2
         embeddings=build_embeddings(settings),

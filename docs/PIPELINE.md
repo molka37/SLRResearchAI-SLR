@@ -18,7 +18,7 @@ sujet
 ## Lancer
 
 ```bash
-python -m pytest -q                       # 141 tests
+python -m pytest -q                       # aucun appel LLM ni réseau
 python run_slr.py --offline               # rejoue les artefacts du cours, aucun LLM/réseau
 python run_slr.py --live --topic "Mon sujet" --interactive   # LLM + API + PDF réels (.env)
 ```
@@ -81,6 +81,14 @@ Le chemin A5 complet compte 8 actions (4 handoffs initiaux, l'évaluation Qualit
 `quality→rag`, `rag→writing`, `writing→quality`) et consomme 7 unités de budget. Avec les valeurs par
 défaut de `full_supervisor_run` (`max_handoffs=7`) et de `build_state` (`budget=6`), il s'arrête avant le
 second passage par Quality. La chaîne utilise `max_handoffs=11` et `budget=10`.
+
+## Mise à jour : requêtes par question de recherche (live)
+
+Les points 1 et 2 ci-dessus décrivent la méthode historique, qui reste le **repli**. En live, la méthode par défaut
+est `protocol/query_planning/` : décomposition des RQ (un appel LLM) → requêtes construites et validées en Python.
+`planned_searches` lance la requête principale sur les trois moteurs, puis une requête `focused` par RQ sur OpenAlex.
+`plan_screening_terms` fournit au screening A les termes de la requête principale ; `derive_concepts` n'est appelé
+que si le plan échoue. Voir [AMELIORATION_REQUETES.md](AMELIORATION_REQUETES.md).
 
 ## Limites à connaître
 

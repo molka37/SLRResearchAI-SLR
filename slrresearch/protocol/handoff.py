@@ -5,6 +5,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
 
+from slrresearch.protocol.query_planning.models import QueryPlan
+
 
 DEFAULT_ARTIFACT_PATH = (
     Path(__file__).resolve().parents[2] / "data" / "course_artifacts" / "search_plan.json"
@@ -24,6 +26,8 @@ class SearchPlanArtifact(BaseModel):
     topic: str = Field(min_length=3)
     questions: list[ResearchQuestionArtifact] = Field(min_length=1)
     queries: dict[str, str]
+    # Plan structuré par RQ et par type de requête (optionnel : les anciens artefacts restent valides).
+    query_plan: QueryPlan | None = None
 
     @model_validator(mode="after")
     def validate_queries(self):

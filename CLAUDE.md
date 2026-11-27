@@ -1,0 +1,108 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+SLRResearchAI automates a systematic literature review (SLR) with a chain of agents: framing (research
+questions + queries) → search (OpenAlex, Crossref, Semantic Scholar) → screening → full-text documents →
+verified evidence (RAG) → synthesis → quality control → report. It started as a course project (TD01–TD08);
+`docs/PIPELINE.md` maps each TD to its module and explains each handoff "gap" that the pipeline fills.
+
+Code comments, docstrings, UI text, reports and commit messages are in **French**; keep that convention.
+Commits follow Conventional Commits with a scope, e.g. `feat(reporting): ajoute ...`, `perf(pipeline): ...`.
+
+## Commands
+
+```bash
+pip install -r requirements.txt      # Windows: .venv\Scripts\python -m pip install -r requirements.txt
+cp .env.example .env                 # GROQ_API_KEY, GROQ_MODEL (Groq is the only LLM provider)
+
+pytest -q                            # full suite: recorded data, no LLM, no network
+pytest tests/pipeline/test_slr_pipeline.py::test_name -q   # a single test
+
+streamlit run app.py                 # main UI
+python run_slr.py --offline          # replays data/course_artifacts/, deterministic, no LLM/network
+python run_slr.py --live --topic "..." [--interactive] [--no-cache] [--no-llm-judge] ...
+
+python scripts/run_query_planning.py --mock      # query generation only, zero LLM calls
+python scripts/run_query_planning.py --live      # real Groq call(s): one in JSON mode (gpt-oss), capped by --max-calls
+python scripts/calculate_metrics.py              # metrics (incl. Cohen's kappa) from a run directory
+python scripts/compare_query_planning.py --live  # before/after query comparison only (up to 4 Groq calls); --replay <dir> = no call
+```
+
+`pytest.ini` sets `pythonpath = .` and `testpaths = tests`. There is no linter/formatter configured.
+`--offline` and `data/course_artifacts/` exist only for tests/CI; they are not exposed in the UI.
+`tests/core/test_llm_cache.py::test_ecritures_concurrentes_sures` fails on this Windows machine (leftover
+`.tmp` files after concurrent cache writes). Live runs consume the user's Groq quota: prefer `--mock`/`--saved`/
+`--replay`, and ask before spending tokens.
+
+## Architecture
+
+### Dependency rule (enforced by convention, not tooling)
+
+`slrresearch/` has one sub-package per stage (`protocol`, `search`, `screening`, `documents`, `rag`,
+`synthesis`, `quality`, `reporting`) plus `core` (shared). **A business package never imports `pipeline/`
+or another business package** — only `core`. `pipeline/` is the only place that knows all of them and
+writes the handoff adapters between stages. Shared contracts that two stages need (e.g. `EvidenceItem`)
+live in `core/` (`core/evidence.py` is re-exported by `synthesis/planning_models.py` so that `quality/`
+does not depend on `synthesis/`). To add a stage: new sub-package, wired in `pipeline/slr_pipeline.py`.
+
+### Pipeline and dependency injection
+
+- `pipeline/slr_pipeline.py`: `run_slr(SLRConfig, SLRComponents)` chains `*_stage` functions, writes one JSON
+  artifact per stage, the report, exports and PRISMA diagram. A stage can halt the run (`halted_at`), e.g.
+  screening cases with no human arbiter stay *pending* and never enter the synthesis.
+- `SLRComponents` holds everything that touches the outside world (LLM, tool registry, fetcher, arbiter,
+  embeddings, judges). `pipeline/slr_components.py` builds two variants:
+  `build_live_components(...)` (Groq, real APIs, PDFs) and `build_offline_components(artifact_dir)`
+  (deterministic `OfflineChatModel`, replayed search results). Tests rely on the offline/injected variants —
+  new external dependencies should be injected through `SLRComponents`, not called directly from a stage.
+- `pipeline/slr_quality.py`: adapter from synthesis to the TD08 quality supervisor; repairs are routed by
+  `repair_target` (`quality→writing→quality` or `quality→rag→writing→quality`). Supervisor budgets are
+  raised (`max_handoffs=11`, `budget=10`) because the defaults stop before the second Quality pass.
+- `SLRConfig.on_event(kind, **data)` is the live-progress hook used by the UI (`ui/events.py`), which
+  appends to `events.jsonl` in the run directory.
+
+### LLM layer (`core/`)
+
+- `core/config.py` builds the Groq model; `core/llm.py` wraps it in `JsonFallbackModel`, which adds a JSON
+  fallback for `with_structured_output`, retries (`core/retry.py`: exponential backoff + jitter on 429/5xx,
+  honours `Retry-After`), and an optional disk cache (`core/cache.py`, `.cache/llm/`, key = model + schema +
+  exact prompt; only successful responses stored). Changing a prompt therefore invalidates its cache entry.
+  A text response that the caller cannot parse should be evicted with `JsonFallbackModel.forget(prompt)`.
+- Embeddings are an in-memory hashing implementation (`core/embeddings.py`) — retrieval is effectively
+  lexical. Every evidence quote is verified verbatim against its source before acceptance
+  (`grounded_extractor`), so correctness does not depend on retrieval quality.
+- LLM screening runs in parallel (`screening_stage(..., max_workers=4)`); human arbitration stays sequential.
+
+### Query planning (`protocol/query_planning/`)
+
+RQ-driven query generation: decomposition into concepts/facets → boolean query building → validation →
+`legacy.to_legacy_queries` converts the plan into the engine-keyed queries the search stage expects
+(`openalex/crossref/semantic_scholar`; the TD02 keys `scholar/ieee/acm` are mapped via `ENGINE_MAP`).
+- Live runs use the plan by default; `derive_concepts` (historical two-list method) is only the fallback when
+  planning raises. Offline runs never build a plan. `plan_screening_terms` feeds the rule screening with
+  topic-query terms of 4+ characters (the filter matches substrings).
+- `build_topic_query` adds a domain anchor when the RQs share fewer than two essential concepts.
+- `planned_searches` (`slr_pipeline.py`) runs the topic query on every engine plus one query per RQ on
+  OpenAlex (`focused` = topic query AND an OR group of RQ-specific terms), targeting ~30 raw results to limit
+  LLM screening cost. The other query types are recorded in the plan but not executed. The `focused` type is
+  deliberately exempt from the essential-concept and redundancy checks in `validator.py`.
+- The planner uses `SLRComponents.query_model` (`tune_for_planning`: for gpt-oss models, JSON mode, larger
+  output budget, low reasoning). In JSON mode the tool-call structured output is skipped (one LLM call).
+- `runner.py` + `scripts/run_query_planning.py` run planning in isolation. Regression tests replay a real Groq
+  response (`tests/protocol/fixtures/pdm_live_gpt_oss_20b.json`). Measurements and limits:
+  `docs/AMELIORATION_REQUETES.md`.
+
+### UI and outputs
+
+`app.py` (Streamlit) uses `ui/run_service.py` (`RunData`, `load_run`, `list_runs`) and `ui/views.py`.
+Each UI run writes to `runs/<timestamp>-live/` (never overwritten; `SLR_RUNS_DIR` overrides the root);
+the CLI writes to `runs/latest/` (wiped each run). Contents: `slr_report.md`, `artifacts/*.json`,
+`exports/` (BibTeX/RIS/CSV), `prisma_flow.svg`. `runs/` and `.cache/` are git-ignored.
+
+### Tests
+
+`tests/` mirrors `slrresearch/`. Tests must not hit the network or an LLM: use the offline components,
+fixtures (`tests/*/fixtures/`), or saved responses.

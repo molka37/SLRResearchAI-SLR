@@ -24,6 +24,20 @@ def build_model(settings: Settings):
     return ChatGroq(model=settings.groq_model, api_key=settings.groq_api_key, temperature=0)
 
 
+PLANNING_MAX_TOKENS = 8192
+
+
+def tune_for_planning(model, model_name: str):
+    """La décomposition des RQ renvoie un long JSON. Les modèles à raisonnement gpt-oss peuvent épuiser le
+    budget de sortie par défaut avant de l'écrire : budget élargi et raisonnement court."""
+    if "gpt-oss" in model_name:
+        model.max_tokens = PLANNING_MAX_TOKENS
+        model.reasoning_effort = "low"
+        # Mode JSON de Groq : sans lui, le modèle a produit un JSON mal formé (accolade oubliée).
+        model.model_kwargs = {**(getattr(model, "model_kwargs", None) or {}), "response_format": {"type": "json_object"}}
+    return model
+
+
 def build_embeddings(settings: Settings | None = None) -> HashingEmbeddings:
     """Embeddings en mémoire (voir core/embeddings.py) : pas de service local à démarrer."""
     return build_local_embeddings()

@@ -105,6 +105,11 @@ class JsonFallbackModel:
             self.cache.set(key, response.content)
         return response
 
+    def forget(self, prompt) -> None:
+        """Retire du cache la réponse d'`invoke` à ce prompt (réponse jugée inexploitable par l'appelant)."""
+        if self.cache is not None:
+            self.cache.delete(self.cache.key("invoke", _model_id(self._model), prompt_to_text(prompt)))
+
     def __getattr__(self, name):
         if name in ("_model", "cache", "on_call"):  # évite une récursion si l'objet n'est pas initialisé
             raise AttributeError(name)

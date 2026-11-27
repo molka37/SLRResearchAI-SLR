@@ -66,5 +66,11 @@ class DiskCache:
         except OSError:
             pass  # un cache indisponible ne doit jamais faire échouer le pipeline
 
+    def delete(self, key: str) -> None:
+        try:
+            self._path(key).unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def summary(self) -> str:
         return f"{self.hits} réponse(s) relue(s) du cache, {self.misses} appel(s) au LLM"

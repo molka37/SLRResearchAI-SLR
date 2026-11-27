@@ -303,7 +303,7 @@ def instrument(components, events: EventLog) -> None:
         return extractor(question, context)
 
     components.extractor = extract
-    for model in {id(m): m for m in (components.model, components.screening_model) if m is not None}.values():
+    for model in {id(m): m for m in (components.model, components.screening_model, components.query_model) if m is not None}.values():
         if hasattr(model, "on_call"):
             model.on_call = lambda: events("llm")
 

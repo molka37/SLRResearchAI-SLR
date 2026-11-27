@@ -1,0 +1,296 @@
+{
+ "rqs": [
+  {
+   "rq_id": "RQ1",
+   "question": "Does generative AI improve predictive failure prediction accuracy?",
+   "concepts": [
+    {
+     "label": "generative AI",
+     "facet": "technology",
+     "role": "essential",
+     "terms": [
+      "generative AI",
+      "generative artificial intelligence",
+      "large language models",
+      "LLM",
+      "generative models"
+     ],
+     "specialized_terms": [
+      "foundation models",
+      "GPT"
+     ],
+     "french_terms": [
+      "IA générative",
+      "intelligence artificielle générative"
+     ]
+    },
+    {
+     "label": "predictive maintenance",
+     "facet": "task",
+     "role": "essential",
+     "terms": [
+      "predictive maintenance",
+      "failure prediction",
+      "fault prediction",
+      "PdM"
+     ],
+     "specialized_terms": [
+      "remaining useful life",
+      "condition-based maintenance"
+     ],
+     "french_terms": [
+      "maintenance prédictive"
+     ]
+    },
+    {
+     "label": "prediction accuracy",
+     "facet": "outcome",
+     "role": "essential",
+     "terms": [
+      "prediction accuracy",
+      "predictive accuracy",
+      "model performance"
+     ],
+     "specialized_terms": [],
+     "french_terms": [
+      "précision de prédiction"
+     ]
+    },
+    {
+     "label": "machine learning methods",
+     "facet": "method",
+     "role": "complementary",
+     "terms": [
+      "machine learning",
+      "deep learning",
+      "time series forecasting"
+     ],
+     "specialized_terms": [],
+     "french_terms": []
+    },
+    {
+     "label": "industrial setting",
+     "facet": "context",
+     "role": "contextual",
+     "terms": [
+      "industrial",
+      "manufacturing",
+      "Industry 4.0"
+     ],
+     "specialized_terms": [],
+     "french_terms": []
+    }
+   ]
+  },
+  {
+   "rq_id": "RQ2",
+   "question": "What are the economic and operational impacts of generative AI compared with traditional predictive maintenance approaches?",
+   "concepts": [
+    {
+     "label": "generative AI",
+     "facet": "technology",
+     "role": "essential",
+     "terms": [
+      "generative AI",
+      "generative artificial intelligence",
+      "large language models",
+      "LLM",
+      "generative models"
+     ],
+     "specialized_terms": [
+      "foundation models",
+      "GPT"
+     ],
+     "french_terms": [
+      "IA générative",
+      "intelligence artificielle générative"
+     ]
+    },
+    {
+     "label": "predictive maintenance",
+     "facet": "task",
+     "role": "essential",
+     "terms": [
+      "predictive maintenance",
+      "industrial maintenance",
+      "PdM"
+     ],
+     "specialized_terms": [
+      "remaining useful life",
+      "condition-based maintenance"
+     ],
+     "french_terms": [
+      "maintenance prédictive"
+     ]
+    },
+    {
+     "label": "economic and operational impact",
+     "facet": "outcome",
+     "role": "essential",
+     "terms": [
+      "maintenance costs",
+      "cost reduction",
+      "downtime",
+      "operational efficiency",
+      "economic impact"
+     ],
+     "specialized_terms": [
+      "return on investment",
+      "overall equipment effectiveness"
+     ],
+     "french_terms": []
+    },
+    {
+     "label": "traditional approaches",
+     "facet": "baseline",
+     "role": "essential",
+     "terms": [
+      "traditional methods",
+      "conventional approaches",
+      "baseline models"
+     ],
+     "specialized_terms": [],
+     "french_terms": []
+    },
+    {
+     "label": "industrial setting",
+     "facet": "context",
+     "role": "contextual",
+     "terms": [
+      "industrial",
+      "manufacturing",
+      "Industry 4.0"
+     ],
+     "specialized_terms": [],
+     "french_terms": []
+    }
+   ]
+  },
+  {
+   "rq_id": "RQ3",
+   "question": "How can generative AI generate synthetic failure data to improve the robustness of predictive maintenance models?",
+   "concepts": [
+    {
+     "label": "generative AI",
+     "facet": "technology",
+     "role": "essential",
+     "terms": [
+      "generative AI",
+      "generative models",
+      "generative artificial intelligence"
+     ],
+     "specialized_terms": [
+      "generative adversarial networks",
+      "GAN",
+      "GANs",
+      "variational autoencoders",
+      "VAE",
+      "diffusion models"
+     ],
+     "french_terms": [
+      "IA générative",
+      "intelligence artificielle générative"
+     ]
+    },
+    {
+     "label": "predictive maintenance",
+     "facet": "task",
+     "role": "essential",
+     "terms": [
+      "predictive maintenance",
+      "failure prediction",
+      "PdM"
+     ],
+     "specialized_terms": [
+      "remaining useful life",
+      "condition-based maintenance"
+     ],
+     "french_terms": [
+      "maintenance prédictive"
+     ]
+    },
+    {
+     "label": "synthetic data",
+     "facet": "data",
+     "role": "essential",
+     "terms": [
+      "synthetic data",
+      "synthetic data generation",
+      "artificial data generation",
+      "data augmentation"
+     ],
+     "specialized_terms": [
+      "synthetic time series",
+      "synthetic sensor data"
+     ],
+     "french_terms": [
+      "données synthétiques"
+     ]
+    },
+    {
+     "label": "failure data",
+     "facet": "data",
+     "role": "essential",
+     "terms": [
+      "failure data",
+      "fault data",
+      "machine failure data"
+     ],
+     "specialized_terms": [
+      "run-to-failure data",
+      "imbalanced fault data"
+     ],
+     "french_terms": []
+    },
+    {
+     "label": "model robustness",
+     "facet": "outcome",
+     "role": "essential",
+     "terms": [
+      "model robustness",
+      "robustness",
+      "generalization",
+      "predictive performance"
+     ],
+     "specialized_terms": [],
+     "french_terms": []
+    },
+    {
+     "label": "industrial time series",
+     "facet": "data",
+     "role": "complementary",
+     "terms": [
+      "industrial time series",
+      "time-series data",
+      "sensor data"
+     ],
+     "specialized_terms": [],
+     "french_terms": []
+    },
+    {
+     "label": "learning methods",
+     "facet": "method",
+     "role": "complementary",
+     "terms": [
+      "machine learning",
+      "deep learning"
+     ],
+     "specialized_terms": [],
+     "french_terms": []
+    },
+    {
+     "label": "industrial setting",
+     "facet": "context",
+     "role": "contextual",
+     "terms": [
+      "industrial",
+      "manufacturing",
+      "Industry 4.0"
+     ],
+     "specialized_terms": [],
+     "french_terms": []
+    }
+   ]
+  }
+ ]
+}

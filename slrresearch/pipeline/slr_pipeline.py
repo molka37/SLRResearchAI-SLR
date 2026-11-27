@@ -35,6 +35,7 @@ from slrresearch.screening.artifacts import PaperRecord as ArtifactPaper
 from slrresearch.screening.artifacts import SearchArtifact, SearchMetadata
 from slrresearch.search.contracts import SearchState
 from slrresearch.protocol.handoff import EXPECTED_TOOLS, ResearchQuestionArtifact, SearchPlanArtifact
+from slrresearch.protocol.query_planning import QueryPlan, QueryPlanningError, build_query_plan, to_legacy_queries
 from slrresearch.screening.llm_screening_agent import ComparisonResult, LLMScreeningDecision, compare_decisions, screen_with_llm
 from slrresearch.documents.pdf_loader import extract_pdf_pages
 from slrresearch.documents.text_cleaning import match_key, prepare_pages_for_evidence
@@ -206,8 +207,18 @@ def build_plain_query(concepts: dict[str, list[str]], topic: str = "") -> str:
     return f"{tasks[0]} {techs[0]}"
 
 
-def search_plan_stage(topic: str, questions, concepts: dict | None = None) -> SearchPlanArtifact:
-    if concepts is None or concepts == SEARCH_CONCEPTS:
+def plan_screening_terms(query_plan: QueryPlan) -> dict[str, list[str]]:
+    """Termes du filtre à règles tirés de la requête transversale. Les sigles de moins de 4 caractères sont
+    écartés : le filtre cherche des sous-chaînes (« GAN » se trouve dans « organization »)."""
+    return {"topic": [t for t in query_plan.topic_query.essential_terms if len(t) >= 4]}
+
+
+def search_plan_stage(
+    topic: str, questions, concepts: dict | None = None, query_plan: QueryPlan | None = None
+) -> SearchPlanArtifact:
+    if query_plan is not None:
+        queries = to_legacy_queries(query_plan)  # champ historique dérivé du plan, un texte par moteur
+    elif concepts is None or concepts == SEARCH_CONCEPTS:
         legacy = build_queries(questions)  # code du TD02, inchangé
         queries = {ENGINE_MAP[engine]: query for engine, query in legacy.items()}
     else:
@@ -225,12 +236,56 @@ def search_plan_stage(topic: str, questions, concepts: dict | None = None) -> Se
             for q in questions
         ],
         queries=queries,
+        query_plan=query_plan,
     )
 
 
 # ---------------------------------------------------------------------------
 # TD03 : recherche (ReAct contrôlé) → artefact bibliographique
 # ---------------------------------------------------------------------------
+
+
+TOPIC_QUERY_LIMIT = 6  # résultats par moteur pour la requête transversale
+RQ_RESULTS_BUDGET = 12  # résultats partagés entre les requêtes dédiées aux RQ
+RQ_ENGINE = "openalex"  # seul des trois moteurs à appliquer fiablement AND/OR
+
+
+def select_rq_queries(query_plan: QueryPlan) -> list:
+    """Une requête par RQ : `focused` (sujet + angle propre à la RQ) ; à défaut `broad` si elle garde au moins
+    deux concepts, sinon `core`."""
+    selected = []
+    for rq in query_plan.rq_plans:
+        english = {q.query_type: q for q in rq.queries if q.language == "en"}
+        broad = english.get("broad")
+        if "focused" in english:
+            selected.append(english["focused"])
+        elif broad and len(broad.essential_concepts) >= 2:
+            selected.append(broad)
+        elif "core" in english:
+            selected.append(english["core"])
+    return selected
+
+
+def planned_searches(plan: SearchPlanArtifact) -> list[dict]:
+    """Actions de recherche dérivées du plan. Le plafond total reste proche de l'ancien (3 × 10 résultats),
+    pour ne pas augmenter le nombre d'articles envoyés au screening LLM."""
+    searches = [
+        {"action": "search", "tool": tool, "query": query, "limit": TOPIC_QUERY_LIMIT}
+        for tool, query in plan.queries.items()
+    ]
+    rq_queries = select_rq_queries(plan.query_plan) if plan.query_plan else []
+    if rq_queries:
+        limit = max(2, min(20, RQ_RESULTS_BUDGET // len(rq_queries)))
+        by_key = {(s["tool"], s["query"]): s for s in searches}
+        for q in rq_queries:
+            same = by_key.get((RQ_ENGINE, q.boolean_query))
+            if same:  # requête déjà prévue : on lui ajoute le quota de la RQ au lieu de la rejouer
+                same["limit"] = min(20, same["limit"] + limit)
+            else:
+                by_key[(RQ_ENGINE, q.boolean_query)] = search = {
+                    "action": "search", "tool": RQ_ENGINE, "query": q.boolean_query, "limit": limit}
+                searches.append(search)
+    return searches
 
 
 def sequential_policy(queries: dict[str, str], limit: int = 10) -> ScriptedPolicy:
@@ -310,7 +365,13 @@ def state_to_artifact(
         raise ValueError("Le SearchState doit être terminé avant l'export")
     if not state.papers:
         raise ValueError("Aucun article collecté : rien à transmettre au screening")
-    attempted = [a.tool for a in state.actions_executed if a.action == "search" and a.tool]
+    searched = [a for a in state.actions_executed if a.action == "search" and a.tool]
+    attempted = list(dict.fromkeys(a.tool for a in searched))
+    queries = dict(state.queries)
+    for action in searched:  # les requêtes dédiées aux RQ sont tracées en plus de la requête transversale
+        if action.query not in queries.values():
+            extra = sum(key.startswith(f"{action.tool}#") for key in queries) + 2
+            queries[f"{action.tool}#{extra}"] = action.query
     failures = [
         f"{o.tool or 'inconnu'}: {o.status}" + (f" ({o.error})" if o.error else "")
         for o in state.observations
@@ -325,7 +386,7 @@ def state_to_artifact(
         pedagogical_fixture=pedagogical_fixture,
         note=note,
         search=SearchMetadata(
-            queries=state.queries,
+            queries=queries,
             sources_attempted=attempted,
             stop_reason=state.stop_reason or "unknown",
             raw_results=sum(o.count for o in state.observations),
@@ -1007,6 +1068,7 @@ class SLRComponents:
     derive_concepts: bool = False  # live : termes de recherche dérivés du sujet (sinon ceux du TD02)
     mode: str = "offline"
     fixture: bool = False
+    query_model: object | None = None  # LLM du plan de requêtes par RQ ; None = `model`
     chunk_size: int = EVIDENCE_CHUNK_SIZE
     chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP
     min_quote_words: int = MIN_QUOTE_WORDS
@@ -1106,10 +1168,16 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     ctx["question_status"] = outcome.status
     log("TD01-02 questions", outcome.status, repair_attempts=outcome.repair_attempts)
     concepts = components.concepts
+    query_plan = None
     if concepts is None and components.derive_concepts:
-        emit("agent_detail", agent="framing", detail="Extraction des termes de recherche")
-        concepts = derive_concepts(components.model, config.topic, outcome.questions)
-    plan = search_plan_stage(config.topic, outcome.questions, concepts)
+        emit("agent_detail", agent="framing", detail="Construction des requêtes par question de recherche")
+        try:
+            query_plan = build_query_plan(components.query_model or components.model, config.topic, outcome.questions)
+            concepts = plan_screening_terms(query_plan)
+        except (QueryPlanningError, ValueError) as exc:  # repli : stratégie historique, le pipeline continue
+            emit("agent_detail", agent="framing", detail=f"Plan de requêtes par RQ indisponible ({exc}) ; requêtes historiques")
+            concepts = derive_concepts(components.model, config.topic, outcome.questions)  # appel LLM du seul repli
+    plan = search_plan_stage(config.topic, outcome.questions, concepts, query_plan=query_plan)
     _write_json(artifacts / "search_plan.json", plan)
     ctx["plan"] = plan
     include_terms = set(config.include_terms)
@@ -1121,7 +1189,12 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
 
     # Recherche
     emit("agent_start", agent="search", detail="Interrogation des bases bibliographiques")
-    state = search_stage(plan, components.registry, components.decide_factory(plan.queries), config.max_search_steps)
+    if plan.query_plan is not None:  # requête transversale partout, puis une requête dédiée par RQ
+        decisions = planned_searches(plan)
+        decide, max_steps = ScriptedPolicy([*decisions, {"action": "finish"}]), len(decisions) + 1
+    else:
+        decide, max_steps = components.decide_factory(plan.queries), config.max_search_steps
+    state = search_stage(plan, components.registry, decide, max_steps)
     ctx["errors"] = state.errors
     if not state.papers:
         log("TD03 recherche", "no_results", stop_reason=state.stop_reason, errors=state.errors)
@@ -1277,6 +1350,9 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
         else:
             for engine, query in plan.queries.items():
                 lines.append(f"- `{engine}` : `{query}`")
+        if plan.query_plan:
+            lines += ["", f"Requêtes dédiées aux questions de recherche (`{RQ_ENGINE}`) :", ""]
+            lines += [f"- {q.query_id} : `{q.boolean_query}`" for q in select_rq_queries(plan.query_plan)]
         search = ctx.get("search")
         if search:
             lines += ["", f"Sources interrogées : {', '.join(search.search.sources_attempted)} ; arrêt : `{search.search.stop_reason}`."]

@@ -1,0 +1,225 @@
+{
+  "rqs": [
+    {
+      "rq_id": "RQ1",
+      "question": "Does generative AI improve predictive failure prediction accuracy?",
+      "concepts": [
+        {
+          "label": "Generative AI",
+          "facet": "technology",
+          "role": "essential",
+          "terms": [
+            "Generative AI",
+            "Generative Artificial Intelligence",
+            "GAN",
+            "Generative Adversarial Network",
+            "Diffusion Model",
+            "Generative Model"
+          ],
+          "specialized_terms": [
+            "GAN",
+            "Diffusion Model"
+          ],
+          "french_terms": []
+        },
+        {
+          "label": "Predictive Failure Prediction",
+          "facet": "task",
+          "role": "essential",
+          "terms": [
+            "Predictive Failure Prediction",
+            "Failure Prediction",
+            "Predictive Maintenance",
+            "Predictive Fault Detection"
+          ],
+          "specialized_terms": [
+            "Predictive Maintenance"
+          ],
+          "french_terms": []
+        },
+        {
+          "label": "Prediction Accuracy",
+          "facet": "outcome",
+          "role": "essential",
+          "terms": [
+            "Prediction Accuracy",
+            "Accuracy",
+            "Prediction Performance",
+            "Model Accuracy",
+            "Prediction Precision"
+          ],
+          "specialized_terms": [],
+          "french_terms": []
+        },
+        {
+          "label": "Traditional Predictive Maintenance",
+          "facet": "baseline",
+          "role": "complementary",
+          "terms": [
+            "Traditional Predictive Maintenance",
+            "Conventional Predictive Maintenance",
+            "Predictive Maintenance without AI",
+            "Rule-based Predictive Maintenance"
+          ],
+          "specialized_terms": [],
+          "french_terms": []
+        },
+        {
+          "label": "Industrial Predictive Maintenance",
+          "facet": "context",
+          "role": "complementary",
+          "terms": [
+            "Industrial Predictive Maintenance",
+            "Manufacturing Predictive Maintenance",
+            "Industrial Equipment Maintenance"
+          ],
+          "specialized_terms": [],
+          "french_terms": []
+        }
+      ]
+    },
+    {
+      "rq_id": "RQ2",
+      "question": "What are the economic and operational impacts of generative AI compared with traditional predictive maintenance approaches?",
+      "concepts": [
+        {
+          "label": "Generative AI",
+          "facet": "technology",
+          "role": "essential",
+          "terms": [
+            "Generative AI",
+            "Generative Artificial Intelligence",
+            "GAN",
+            "Generative Adversarial Network",
+            "Diffusion Model",
+            "Generative Model"
+          ],
+          "specialized_terms": [
+            "GAN",
+            "Diffusion Model"
+          ],
+          "french_terms": []
+        },
+        {
+          "label": "Traditional Predictive Maintenance",
+          "facet": "baseline",
+          "role": "essential",
+          "terms": [
+            "Traditional Predictive Maintenance",
+            "Conventional Predictive Maintenance",
+            "Predictive Maintenance without AI",
+            "Rule-based Predictive Maintenance"
+          ],
+          "specialized_terms": [],
+          "french_terms": []
+        },
+        {
+          "label": "Economic Impact",
+          "facet": "outcome",
+          "role": "essential",
+          "terms": [
+            "Economic Impact",
+            "Cost Savings",
+            "Return on Investment",
+            "ROI",
+            "Economic Benefit",
+            "Cost Reduction"
+          ],
+          "specialized_terms": [],
+          "french_terms": []
+        },
+        {
+          "label": "Operational Impact",
+          "facet": "outcome",
+          "role": "essential",
+          "terms": [
+            "Operational Impact",
+            "Operational Efficiency",
+            "Downtime Reduction",
+            "Maintenance Efficiency",
+            "Operational Performance",
+            "Operational Cost"
+          ],
+          "specialized_terms": [],
+          "french_terms": []
+        },
+        {
+          "label": "Industrial Predictive Maintenance",
+          "facet": "context",
+          "role": "complementary",
+          "terms": [
+            "Industrial Predictive Maintenance",
+            "Manufacturing Predictive Maintenance",
+            "Industrial Equipment Maintenance"
+          ],
+          "specialized_terms": [],
+          "french_terms": []
+        }
+      ]
+    },
+    {
+      "rq_id": "RQ3",
+      "question": "How can generative AI generate synthetic failure data to improve the robustness of predictive maintenance models?",
+      "concepts": [
+        {
+          "label": "Generative AI",
+          "facet": "technology",
+          "role": "essential",
+          "terms": [
+            "Generative AI",
+            "Generative Artificial Intelligence",
+            "GAN",
+            "Generative Adversarial Network",
+            "Diffusion Model",
+            "Generative Model"
+          ],
+          "specialized_terms": [
+            "GAN",
+            "Diffusion Model"
+          ],
+          "french_terms": []
+        },
+        {
+          "label": "Synthetic Failure Data Generation",
+          "facet": "task",
+          "role": "essential",
+          "terms": [
+            "Synthetic Failure Data Generation",
+            "Synthetic Failure Data",
+            "Synthetic Fault Data",
+            "Synthetic Failure Dataset",
+            "Synthetic Failure Data Creation"
+          ],
+          "specialized_terms": [],
+          "french_terms": []
+        },
+        {
+          "label": "Robustness of Predictive Maintenance Models",
+          "facet": "outcome",
+          "role": "essential",
+          "terms": [
+            "Model Robustness",
+            "Predictive Maintenance Model Robustness",
+            "Model Resilience",
+            "Robust Predictive Maintenance Models",
+            "Model Generalization"
+          ],
+          "specialized_terms": [],
+          "french_terms": []
+        },
+        {
+          "label": "Industrial Predictive Maintenance",
+          "facet": "context",
+          "role": "complementary",
+          "terms": [
+            "Industrial Predictive Maintenance",
+            "Manufacturing Predictive Maintenance",
+            "Industrial Equipment Maintenance"
+          ],
+          "specialized_terms": [],
+          "french_terms": []
+        }
+      ]
+    }
+  ]
+}
