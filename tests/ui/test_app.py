@@ -156,3 +156,40 @@ def test_onglet_preuves_montre_le_comportement_du_rag(app):
     assert {"Sélection", "Rejet", "Abstention", "Couples couverts"} <= labels
     assert kpis(app)["Rejet"] == "0%" and "propositions du llm" in text
     assert any(s.label == "Résultat" for s in app.selectbox)  # filtre du suivi par couple
+
+
+def test_humain_dans_la_boucle_du_rag_decision_memorisee_a_la_relance(app, monkeypatch, tmp_path):
+    """Un cas douteux du RAG est affiché ; la décision justifiée est mémorisée à la relance."""
+    import json
+    from types import SimpleNamespace
+    from slrresearch.pipeline.human_feedback import build_review_queue
+
+    question = SimpleNamespace(identifier="RQ1", question="Quel impact sur le temps de réparation ?")
+    case = build_review_queue([{"rq_id": "RQ1", "paper_id": PID, "status": "human_review", "reason": "proche",
+                                "quote": "The chatbot reduced the time to repair by 25%.",
+                                "source_sentence": "The chatbot reduced the mean time to repair by 25%.",
+                                "similarity": 0.92, "page": 3}], [], {}, [question])[0].model_dump()
+    real = rs.load_run
+
+    def with_case(path):
+        data = real(path)
+        if not data.meta.get("evidence_decisions"):  # la relance n'a plus le cas : il est tranché
+            data.review = {"cases": [case], "applied": [], "self_evaluation": None}
+        return data
+
+    monkeypatch.setattr(rs, "load_run", with_case)
+    app = launch(app)
+    assert "cas où le rag se trompe probablement" in visible_text(app)
+    next(r for r in app.radio if r.key == f"ev_choice_{case['key']}").set_value("accept")
+    next(t for t in app.text_input if t.key == f"ev_reason_{case['key']}").set_value("Même résultat, phrase exacte")
+    next(b for b in app.button if f"evidence_{case['key']}" in str(b.key)).click()
+    app = app.run()
+    next(b for b in app.button if b.key == "rerun_evidence").click()
+    app = app.run()
+    for _ in range(30):
+        if not any(b.key == "rerun_evidence" for b in app.button) and (tmp_path / "rag_feedback.jsonl").exists():
+            break
+        app = app.run()
+    saved = [json.loads(line) for line in (tmp_path / "rag_feedback.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert saved[0]["key"] == case["key"] and saved[0]["decision"] == "accept" and saved[0]["rag_decision"] == "reject"
+    assert saved[0]["justification"] == "Même résultat, phrase exacte"

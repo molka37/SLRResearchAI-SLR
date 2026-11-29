@@ -26,6 +26,7 @@ from slrresearch.rag.sentence_extractor import build_sentence_extractor
 from slrresearch.search.real_tools import build_real_registry
 from slrresearch.quality.quality_agent import build_llm_judge
 from slrresearch.pipeline.slr_quality import build_llm_relevance_checker
+from slrresearch.pipeline.human_feedback import ReviewPolicy, feedback_store
 from slrresearch.pipeline.slr_pipeline import (
     MAX_EVIDENCE_PER_PAIR,
     ScriptedArbiter,
@@ -197,4 +198,6 @@ def build_live_components(
         fixture=False,
         evidence_per_pair=MAX_EVIDENCE_PER_PAIR if extractor_mode == "sentence" else 1,
         repair_evidence=True,
+        # Humain dans la boucle du RAG : décisions mémorisées rejouées, cas douteux mis en file de validation.
+        review_policy=ReviewPolicy.from_store(feedback_store()),
     )

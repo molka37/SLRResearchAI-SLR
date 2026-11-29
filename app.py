@@ -451,6 +451,92 @@ def tab_screening(run: rs.RunData) -> None:
     arbitration(run)
 
 
+def relaunch(run: rs.RunData) -> None:
+    """Relance l'analyse avec toutes les décisions humaines en attente (sélection des études et preuves)."""
+    options = run.meta.get("options", {})
+    merged = {**run.human_decisions, **st.session_state.get("human_draft", {})}
+    evidence = list(st.session_state.get("evidence_draft", {}).values())
+    st.session_state["human_draft"] = {}
+    st.session_state["evidence_draft"] = {}
+    start(dict(
+        mode=run.mode, topic=run.topic, human_decisions=merged, evidence_decisions=evidence, parent=run.path.name,
+        include_terms=options.get("include_terms"), exclude_terms=options.get("exclude_terms"),
+        llm_screening=options.get("llm_screening", True), llm_planner=options.get("llm_planner", True),
+        llm_judge=options.get("llm_judge", True), derive_concepts=options.get("derive_concepts", True),
+        use_cache=options.get("use_cache", True), api_key=effective_key() or None,
+    ))
+
+
+def evidence_review(run: rs.RunData) -> None:
+    """Humain dans la boucle du RAG : seulement les cas où le RAG se trompe probablement."""
+    cases = run.review.get("cases", [])
+    applied = run.review.get("applied", [])
+    drafts: dict = st.session_state.setdefault("evidence_draft", {})
+    if not cases and not applied:
+        return
+    st.markdown("#### 🧑‍⚖️ À valider : cas où le RAG se trompe probablement")
+    st.caption("Seuls les cas où deux contrôles automatiques se contredisent vous sont soumis. Votre décision est "
+               "mémorisée : elle n'est jamais redemandée, et elle sert à mesurer quand le RAG se trompe.")
+    if not cases:
+        st.success("Aucun cas à valider : le RAG a tranché seul ou s'est appuyé sur vos décisions passées.")
+    for case in cases:
+        draft = drafts.get(case["key"])
+        with st.container(border=True):
+            st.markdown(f"**{vw.REVIEW_KIND_LABELS.get(case['kind'], case['kind'])}** · {case['rq_id']} · "
+                        f"{html.escape(case.get('paper_title') or case['paper_id'])} · p.{case.get('page', '?')}")
+            st.caption(f"Question : {case['question']}")
+            st.markdown(f'<div class="quote">{html.escape(case["quote"])}</div>', unsafe_allow_html=True)
+            if case.get("proposed") and case["proposed"] != case["quote"]:
+                st.caption(f"Proposé par le LLM : « {vw.short(case['proposed'], 220)} »")
+            st.caption(f"{case['reason']} — Le RAG propose de **{vw.review_choice(case['rag_decision'])}** "
+                       f"(confiance {case['rag_confidence']:.0%}).")
+            with st.form(f"evidence_{case['key']}", border=False):
+                choice = st.radio("Votre décision", ["accept", "reject"], horizontal=True, format_func=vw.review_choice,
+                                  key=f"ev_choice_{case['key']}", index=None if draft is None else ["accept", "reject"].index(draft["decision"]))
+                reason = st.text_input("Justification (obligatoire)", key=f"ev_reason_{case['key']}",
+                                       value=draft["justification"] if draft else "")
+                if st.form_submit_button("Enregistrer ma décision"):
+                    if choice is None or not reason.strip():
+                        st.error("Choisissez une décision et justifiez-la.")
+                    else:
+                        drafts[case["key"]] = vw.evidence_decision(case, choice, reason.strip(), run.path.name)
+                        st.toast("Décision enregistrée : elle sera appliquée à la relance.")
+    if applied:
+        with st.expander(f"Cas tranchés sans vous solliciter ({len(applied)})"):
+            st.dataframe(vw.applied_rows(applied), hide_index=True)
+    if drafts:
+        st.markdown(f"**{len(drafts)} décision(s) sur les preuves en attente d'application**")
+        c1, c2 = st.columns(2)
+        if c1.button("Relancer l'analyse avec mes décisions", type="primary", key="rerun_evidence"):
+            relaunch(run)
+        if c2.button("Effacer ces décisions", key="clear_evidence_drafts"):
+            st.session_state["evidence_draft"] = {}
+            st.rerun()
+
+
+def rag_self_evaluation_view() -> None:
+    """Auto-évaluation du RAG : ses décisions provisoires comparées aux vôtres, toutes analyses confondues."""
+    metrics = rs.rag_self_evaluation()
+    st.markdown("#### Auto-évaluation du RAG")
+    if not metrics["decisions"]:
+        st.caption("Aucune décision humaine sur les preuves pour l'instant : l'auto-évaluation commencera avec la "
+                   "première validation (onglet Preuves).")
+        return
+    cols = st.columns(4)
+    metric(cols[0], "Décisions humaines", metrics["decisions"])
+    metric(cols[1], "Accord RAG / humain", vw.percent(metrics["rag_accuracy"]),
+           "Part des cas où la décision provisoire du RAG était la bonne")
+    metric(cols[2], "Erreurs du RAG ciblées", vw.percent(metrics["rag_error_rate"]),
+           "Part des cas soumis où le RAG se trompait vraiment : plus elle est haute, mieux l'humain est sollicité à bon escient")
+    metric(cols[3], "Kappa", "—" if metrics["kappa"] is None else f"{metrics['kappa']:.2f}", "Accord au-delà du hasard")
+    st.dataframe(vw.self_evaluation_rows(metrics), hide_index=True)
+    threshold = metrics.get("near_threshold")
+    if threshold and threshold["suggested"] != threshold["current"]:
+        st.info(f"Seuil suggéré pour accepter une citation presque exacte : {threshold['suggested']} (accord "
+                f"{threshold['suggested_agreement']:.0%} contre {threshold['current_agreement']:.0%} au seuil actuel "
+                f"{threshold['current']}, sur {threshold['decisions']} décisions).")
+
+
 def arbitration(run: rs.RunData) -> None:
     st.divider()
     st.markdown("#### 🧑‍⚖️ Validation humaine")
@@ -492,16 +578,7 @@ def arbitration(run: rs.RunData) -> None:
         st.dataframe([{"Article": k, "Décision": v[0], "Justification": v[1]} for k, v in drafts.items()], hide_index=True)
         c1, c2 = st.columns(2)
         if c1.button("Relancer l'analyse avec mes décisions", type="primary", key="rerun"):
-            options = run.meta.get("options", {})
-            merged = {**run.human_decisions, **drafts}
-            st.session_state["human_draft"] = {}
-            start(dict(
-                mode=run.mode, topic=run.topic, human_decisions=merged, parent=run.path.name,
-                include_terms=options.get("include_terms"), exclude_terms=options.get("exclude_terms"),
-                llm_screening=options.get("llm_screening", True), llm_planner=options.get("llm_planner", True),
-                llm_judge=options.get("llm_judge", True), derive_concepts=options.get("derive_concepts", True),
-                use_cache=options.get("use_cache", True), api_key=effective_key() or None,
-            ))
+            relaunch(run)
         if c2.button("Effacer ces décisions", key="clear_drafts"):
             st.session_state["human_draft"] = {}
             st.rerun()
@@ -537,6 +614,7 @@ def rag_behaviour_view(run: rs.RunData) -> None:
 
 def tab_evidence(run: rs.RunData) -> None:
     items = run.evidence.get("evidence", [])
+    evidence_review(run)
     rag_behaviour_view(run)
     if not items:
         st.info("Aucune preuve vérifiée pour cette analyse.")
@@ -568,6 +646,7 @@ def tab_quality(run: rs.RunData) -> None:
     history = run.quality.get("history", [])
     if not history:
         st.info("Contrôle qualité non exécuté pour cette analyse.")
+        rag_self_evaluation_view()
         return
     last = history[-1]
     (st.success if last["verdict"] == "ACCEPT" else st.warning)(
@@ -577,6 +656,7 @@ def tab_quality(run: rs.RunData) -> None:
         st.progress(float(last[key]), text=f"{label} : {last[key]:.0%}")
     st.markdown("#### Affirmations contrôlées")
     st.dataframe(vw.findings_rows(last.get("findings", [])), hide_index=True)
+    rag_self_evaluation_view()
     draft, repaired = run.writing.get("draft_report"), run.writing.get("repaired_report")
     if draft and repaired:
         rows = vw.evolution_rows(draft, repaired)

@@ -235,6 +235,13 @@ def calculate_metrics(run_dir: Path) -> dict:
     behaviour = rag_behaviour(evidence_data, flow.get("evidence_repaired", 0) or 0)
     evidence_metrics["rag"].update({key: behaviour[key] for key in (
         "proposals", "proposal_selection_rate", "proposal_rejection_rate", "pair_selection_rate", "evidence_sections")})
+    # Humain dans la boucle du RAG : cas soumis, cas tranchés sans redemander, auto-évaluation au moment du run.
+    review = read_json(artifacts / "evidence_review_queue.json", {})
+    evidence_metrics["human_in_the_loop"] = {
+        "cases_submitted": len(review.get("cases", [])),
+        "cases_decided_without_asking": len(review.get("applied", [])),
+        "self_evaluation": review.get("self_evaluation"),
+    }
 
     # --------------------------------------------------
     # 5. Qualité de la synthèse

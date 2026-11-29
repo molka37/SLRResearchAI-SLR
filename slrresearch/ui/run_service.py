@@ -19,6 +19,8 @@ from pathlib import Path
 from slrresearch.core.config import Settings
 from slrresearch.pipeline.slr_components import build_live_components, build_offline_components
 from slrresearch.pipeline.slr_pipeline import SLRConfig, ScriptedArbiter, run_slr
+from slrresearch.core.feedback import HumanDecision
+from slrresearch.pipeline.human_feedback import ReviewPolicy, feedback_metrics, feedback_store
 from slrresearch.search.tools import SearchTool, ToolRegistry
 from slrresearch.ui.events import EventLog, read_events
 
@@ -62,6 +64,7 @@ class RunData:
     quality: dict = field(default_factory=dict)
     writing: dict = field(default_factory=dict)
     manifest: dict = field(default_factory=dict)
+    review: dict = field(default_factory=dict)  # humain dans la boucle du RAG (cas, décisions rejouées, auto-évaluation)
     meta: dict = field(default_factory=dict)
     report: str = ""
 
@@ -140,6 +143,7 @@ def load_run(path: str | Path) -> RunData:
         quality=_read_json(art / "quality_check.json", {}),
         writing=_read_json(art / "synthesis_note.json", {}),
         manifest=_read_json(art / "document_manifest.json", {}),
+        review=_read_json(art / "evidence_review_queue.json", {}),
         meta=_read_json(art / "ui_meta.json", {}),
         report=report_path.read_text(encoding="utf-8") if report_path.exists() else "",
     )
@@ -191,6 +195,7 @@ def execute_run(
     derive_concepts: bool = True,
     use_cache: bool = True,
     human_decisions: dict | None = None,
+    evidence_decisions: list[dict] | None = None,
     parent: str | None = None,
     api_key: str | None = None,
 ) -> Path:
@@ -218,6 +223,10 @@ def execute_run(
             components.arbiter = ScriptedArbiter(human)
         # Le filtre à règles part des termes du sujet (dérivés par l'agent de cadrage) ; rien n'est imposé par défaut.
         kwargs.update(include_terms=set(include_terms or []), exclude_terms=set(exclude_terms or []), auto_terms=True)
+    # Humain dans la boucle du RAG : les nouvelles décisions rejoignent la mémoire, rejouée par chaque analyse.
+    store = feedback_store(runs_root() / "rag_feedback.jsonl")
+    store.add([HumanDecision.model_validate(d) for d in (evidence_decisions or [])])
+    components.review_policy = ReviewPolicy.from_store(store)
     instrument(components, events)
     events("run_start", topic=topic, mode=mode)
     try:
@@ -235,6 +244,7 @@ def execute_run(
             "llm_planner": llm_planner, "llm_judge": llm_judge, "derive_concepts": derive_concepts, "use_cache": use_cache,
         },
         "human_decisions": {k: list(v) for k, v in human.items()},
+        "evidence_decisions": evidence_decisions or [],
         "cache": {"hits": cache.hits, "misses": cache.misses, "summary": cache.summary()} if cache else None,
     }
     (workdir / "artifacts" / "ui_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -361,3 +371,8 @@ def zip_run(path: Path) -> bytes:
             if file.is_file():
                 archive.write(file, file.relative_to(path).as_posix())
     return buffer.getvalue()
+
+
+def rag_self_evaluation() -> dict:
+    """Auto-évaluation du RAG sur toutes les décisions humaines mémorisées (toutes analyses confondues)."""
+    return feedback_metrics(feedback_store(runs_root() / "rag_feedback.jsonl").all())

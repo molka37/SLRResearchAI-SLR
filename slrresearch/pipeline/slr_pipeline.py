@@ -60,12 +60,13 @@ from slrresearch.rag.rag_artifacts import (
 )
 from slrresearch.rag.chunking import chunk_sentences, section_weights
 from slrresearch.rag.diagnostics import behaviour_markdown, rag_behaviour
-from slrresearch.rag.rag_pipeline import build_context, verify_evidence
+from slrresearch.rag.rag_pipeline import build_context, partial_ratio, verify_evidence
 from slrresearch.search.react_agent import run_react_agent
 from slrresearch.screening.screening_agent import ScreeningAgent, ScreeningDecision
 from slrresearch.protocol.search_plan import SEARCH_CONCEPTS, build_few_shot_prompt, build_queries, run_controlled_workflow
 from slrresearch.synthesis.td07_runtime import build_report_markdown
 from slrresearch.pipeline.slr_quality import quality_report_markdown, quality_stage, validated_execution
+from slrresearch.pipeline.human_feedback import build_review_queue, feedback_metrics, review_markdown
 from slrresearch.reporting.agreement import cohen_kappa
 from slrresearch.reporting.prisma import build_prisma_svg
 from slrresearch.reporting.references import write_reference_exports
@@ -932,7 +933,7 @@ def _rejection(rq_id: str, paper_id: str, status: str, reason: str, chunk_id: st
 def extract_pair_evidence(
     rq_id: str, paper_id: str, question: str, selected_chunks: list[dict], extractor, *,
     min_quote_words: int = MIN_QUOTE_WORDS, max_evidence: int = 1, used_quotes: dict[str, str] | None = None,
-    hidden_quotes: set[str] | None = None,
+    hidden_quotes: set[str] | None = None, review_policy=None,
 ) -> tuple[list, list[dict]]:
     """Extraction + vérification pour un couple (RQ, étude) → (preuves vérifiées, propositions écartées).
 
@@ -942,6 +943,9 @@ def extract_pair_evidence(
     - `used_quotes` : phrases déjà retenues pour une autre RQ. Si le couple a d'autres preuves vérifiées,
       la phrase réutilisée est écartée (statut `duplicate`) ; sinon UNE phrase partagée est gardée :
       une même phrase peut répondre à deux RQ.
+    - Citation presque exacte (`human_review`) : la phrase EXACTE la plus proche de la source est retrouvée.
+      `review_policy` (humain dans la boucle) peut la trancher sans redemander (décision humaine mémorisée,
+      ou RAG fiable sur ce type de cas) ; sinon le cas part dans la file de validation humaine.
     """
     context = build_context(_without_sentences(selected_chunks, hidden_quotes) if hidden_quotes else selected_chunks)
     proposals = [p for p in _as_proposals(extractor(question, context)) if p.supporting_quote.strip()]
@@ -959,7 +963,21 @@ def extract_pair_evidence(
         if key in seen:
             continue
         seen.add(key)
-        if verified.status != "verified":
+        if verified.status == "human_review":
+            sentence, similarity = closest_sentence(verified.supporting_quote, selected_chunks, verified.chunk_id)
+            decision, by = review_policy.near_quote(question, sentence, similarity) if review_policy and sentence else (None, "")
+            if decision == "accept":
+                chunk = next((c for c in selected_chunks if match_key(sentence) in match_key(c["text"])), None)
+                verified_list.append(verified.model_copy(update={
+                    "supporting_quote": sentence, "status": "verified",
+                    "chunk_id": chunk["chunk_id"] if chunk else verified.chunk_id, "page": chunk["page"] if chunk else verified.page,
+                    "verification_reason": f"Citation presque exacte acceptée ({by}) : phrase exacte de la source."}))
+                continue
+            entry = _rejection(rq_id, paper_id, "rejected" if decision == "reject" else "human_review",
+                               f"Citation presque exacte rejetée ({by})." if decision == "reject" else verified.verification_reason,
+                               verified.chunk_id, verified.supporting_quote)
+            refused.append({**entry, "source_sentence": sentence, "similarity": round(similarity, 3), "page": verified.page})
+        elif verified.status != "verified":
             refused.append(_rejection(rq_id, paper_id, verified.status, verified.verification_reason,
                                       verified.chunk_id, verified.supporting_quote))
         elif len(verified.supporting_quote.split()) < min_quote_words:
@@ -977,6 +995,19 @@ def extract_pair_evidence(
                                       f"Phrase déjà retenue pour {used[match_key(v.supporting_quote)]} ; une autre preuve est disponible.",
                                       v.chunk_id, v.supporting_quote))
     return kept, refused
+
+
+def closest_sentence(quote: str, chunks: list[dict], chunk_id: str = "") -> tuple[str, float]:
+    """Phrase EXACTE de la source la plus proche d'une citation presque exacte, et sa similarité (0-1)."""
+    pool = [c for c in chunks if c["chunk_id"] == chunk_id] or chunks
+    target = match_key(quote)
+    best, score = "", 0.0
+    for chunk in pool:
+        for sentence in split_sentences(chunk["text"]):
+            ratio = partial_ratio(target, match_key(sentence))
+            if ratio > score:
+                best, score = sentence, ratio
+    return best, score
 
 
 def _without_sentences(chunks: list[dict], hidden: set[str]) -> list[dict]:
@@ -1030,6 +1061,7 @@ def evidence_stage(
     retrieval_queries: dict[str, list[str]] | None = None,
     max_evidence_per_pair: int = 1,
     retrieval: RetrievalConfig | None = None,
+    review_policy=None,
 ) -> EvidenceOutcome:
     used_quotes: dict[str, str] = {}  # clé de citation -> RQ qui l'a retenue la première
     items: list[EvidenceItem] = []
@@ -1075,6 +1107,7 @@ def evidence_stage(
             kept, refused = extract_pair_evidence(
                 rq.identifier, doc.paper_id, rq.question, state.selected_chunks, extractor,
                 min_quote_words=min_quote_words, max_evidence=max_evidence_per_pair, used_quotes=used_quotes,
+                review_policy=review_policy,
             )
             rejected += refused
             sections = {c["chunk_id"]: c.get("section", "") for c in state.selected_chunks}
@@ -1297,6 +1330,7 @@ class SLRComponents:
     repair_evidence: bool = False  # live : quality→rag relance une recherche pour chaque affirmation signalée
     retrieval: RetrievalConfig | None = None  # lot 2 : hybride / reranking / MMR (None = BM25 du lot 1)
     evidence_memory: int = 4  # chunks gardés par l'agent entre ses deux recherches (lot 2 : 6 en live)
+    review_policy: object | None = None  # humain dans la boucle du RAG (human_feedback.ReviewPolicy) ; None = sans
 
 
 @dataclass
@@ -1493,6 +1527,7 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
         min_quote_words=components.min_quote_words, k=components.top_k,
         retrieval_queries=retrieval_queries, max_evidence_per_pair=components.evidence_per_pair,
         retrieval=components.retrieval, memory_limit=components.evidence_memory,
+        review_policy=components.review_policy,
     )
     evidence_payload = {"required_rqs": sorted({e.rq_id for e in evid.items}), **rag_payload(evid)}
     _write_json(artifacts / "slr_evidence.json", evidence_payload)
@@ -1508,6 +1543,22 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     log("TD05-06 preuves", "done", verified=len(evid.items), rejected=len(evid.rejected) - abstained, abstained=abstained)
     emit("agent_done", agent="evidence", status="done" if evid.items else "halted",
          summary=f"{len(evid.items)} preuves vérifiées · {flow['rqs_with_evidence']}/{len(outcome.questions)} questions couvertes")
+    titles = {p.id: p.title for p in search_artifact.papers}
+
+    def write_review(flagged: dict[str, str]) -> None:
+        """File des cas où le RAG se trompe probablement (humain dans la boucle) + auto-évaluation du RAG."""
+        policy = components.review_policy
+        queue = build_review_queue(evid.rejected, evid.items, flagged, outcome.questions, titles, policy)
+        metrics = feedback_metrics(policy.history) if policy is not None else None
+        ctx["review"] = (queue, policy, metrics)
+        flow.update(evidence_review_pending=len(queue), evidence_review_applied=len(policy.applied) if policy else 0)
+        _write_json(artifacts / "evidence_review_queue.json", {
+            "cases": [c.model_dump() for c in queue],
+            "applied": policy.applied if policy else [],
+            "self_evaluation": metrics,
+        })
+
+    write_review({})
     if not evid.items:
         return finish("TD05-06 preuves")
 
@@ -1548,7 +1599,13 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
             chunk_overlap=components.chunk_overlap, min_quote_words=components.min_quote_words,
             retrieval=components.retrieval, memory_limit=components.evidence_memory,
         ) if components.repair_evidence else None,
+        review_policy=components.review_policy,
     )
+    # Preuves sélectionnées par le RAG mais contestées par la 1re évaluation qualité → cas à valider.
+    first = quality.history[0] if quality.history else None
+    claim_evidence = {c["id"]: c["evidence_ids"][0] for c in quality.draft.get("claims", []) if c.get("evidence_ids")}
+    write_review({claim_evidence[f.claim_id]: f.reason for f in (first.findings if first else [])
+                  if f.status != "supported" and f.claim_id in claim_evidence})
     ctx["quality"] = quality
     _write_json(artifacts / "synthesis_note.json", {"draft_report": quality.draft, "repaired_report": quality.final_report})
     _write_json(artifacts / "quality_check.json", {
@@ -1661,6 +1718,8 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
         search = ctx.get("search")
         titles = {p.id: p.title for p in search.papers} if search else {}
         lines += behaviour_markdown(rag_payload(outcome), titles, repaired=flow.get("evidence_repaired", 0) or 0)
+        if ctx.get("review"):
+            lines += review_markdown(*ctx["review"])
 
     if synthesis:
         metrics = {(c["metrics"].rq_coverage, c["metrics"].consistency, c["metrics"].section_coverage) for c in synthesis.comparisons if c["metrics"].valid}

@@ -99,6 +99,10 @@ does not depend on `synthesis/`). To add a stage: new sub-package, wired in `pip
 - RAG behaviour is traced per (RQ, paper) in `slr_evidence.json` `traces` and summarised by `rag/diagnostics.py`
   (selection / proposal-rejection rates, causes): shown in the report (section 4, « Comportement du RAG »), the UI
   evidence tab (`rag_behaviour_view`) and `calculate_metrics.py`.
+- Human in the loop for the RAG (`pipeline/human_feedback.py`, contract `core/feedback.py`): only conflicting cases
+  (near-exact quotes, evidence contested by quality) are queued (`evidence_review_queue.json`, max 10); decisions
+  are remembered in `runs/rag_feedback.jsonl` (`SLR_FEEDBACK_PATH`) and never asked twice; the RAG decides alone
+  on a case type once its measured agreement with the human is ≥ 90 % over ≥ 8 decisions (self-evaluation).
 - **Measure every RAG change**: `python scripts/evaluate_rag.py --label "..."` (oracle replaces the LLM; benchmark
   in `data/rag_benchmark/benchmark.json`, FR and EN questions plus 10 probe questions without plan terms; flags
   `--embeddings dense --hybrid --rerank [--rerank-pool N --rerank-cold] --mmr --section-strength --memory --chunk-size` pick the config, recorded with each

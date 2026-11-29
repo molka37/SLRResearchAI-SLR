@@ -234,3 +234,39 @@ Pour qu'un utilisateur suive le comportement du RAG d'une analyse, sans lire les
 Définitions : une *proposition* est une phrase proposée par le LLM ; elle est *sélectionnée* si elle passe la
 vérification mot pour mot (et n'est pas un doublon), *rejetée* si la vérification échoue ou demande une
 relecture. Une *abstention* n'est pas une proposition (aucune phrase ne répond).
+
+# Humain dans la boucle du RAG et auto-évaluation
+
+**Objectif** : ne solliciter l'humain que lorsque le RAG se trompe probablement, et apprendre de ses décisions.
+
+**Quand l'humain est sollicité** (`pipeline/human_feedback.py`, `core/feedback.py`) : seulement quand deux
+contrôles automatiques se contredisent.
+- `near_quote` : la phrase proposée par le LLM n'est pas exacte mais presque (similarité ≥ 0,85). Le RAG retrouve
+  la phrase EXACTE la plus proche dans la source : c'est elle que l'humain valide (la citation reste exacte).
+  Décision provisoire du RAG : accepter à partir de 0,95, sinon rejeter ; confiance = distance au seuil.
+- `quality_flag` : une preuve sélectionnée par le RAG est contestée par le contrôle qualité (hors sujet,
+  chiffre absent de la citation). Décision provisoire du RAG : la garder.
+
+**Qui tranche** (`ReviewPolicy`, dans l'ordre) :
+1. une décision humaine déjà prise sur la même question et la même phrase (mémoire `runs/rag_feedback.jsonl`,
+   ignorée par git, commune à toutes les analyses) : jamais redemandée ;
+2. le RAG seul, si sur ce type de cas il a eu raison au moins 90 % du temps sur au moins 8 décisions humaines et
+   qu'il est sûr de lui (confiance ≥ 0,5) ; s'il s'est trompé au moins 90 % du temps, l'inverse de sa décision ;
+3. sinon l'humain : le cas entre dans la file `evidence_review_queue.json` (10 cas au plus, les plus incertains
+   d'abord). En attendant, la chaîne applique son comportement automatique (citation rejetée, preuve contestée
+   retirée ou remplacée).
+
+**Auto-évaluation du RAG** : chaque décision humaine est comparée à la décision provisoire du RAG. Mesures
+(`feedback_metrics`) : accord RAG / humain, part des cas soumis où le RAG se trompait vraiment (plus elle est
+haute, mieux l'humain est ciblé), kappa de Cohen, détail par type de cas, et seuil recalibré pour les citations
+presque exactes (proposé, jamais appliqué seul, à partir de 8 décisions).
+
+**Où le voir** :
+- interface, onglet « 📚 Preuves » : encadré « À valider » (phrase, proposition du LLM, motif du doute, décision
+  provisoire du RAG et sa confiance, choix + justification obligatoire, relance) et cas tranchés sans solliciter ;
+- interface, onglet « 🛡️ Fiabilité » : auto-évaluation du RAG, toutes analyses confondues ;
+- rapport, section 4 : « Validation humaine des preuves » ; `calculate_metrics.py` : `evidence.human_in_the_loop`.
+
+**Application** : comme pour la sélection des études, les décisions sont appliquées à la relance (cache LLM :
+relance rapide). Une citation presque exacte acceptée devient une preuve dont le texte est la phrase exacte de la
+source ; une preuve contestée et maintenue n'est plus soumise au juge LLM (appel économisé).

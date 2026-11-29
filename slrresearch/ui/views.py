@@ -426,3 +426,41 @@ def rag_pair_rows(evidence_payload: dict, titles: dict[str, str] | None = None, 
 
 def rag_cause_rows(evidence_payload: dict) -> list[dict]:
     return cause_rows(evidence_payload)
+
+
+# ---------------------------------------------------------------------------
+# Humain dans la boucle du RAG
+# ---------------------------------------------------------------------------
+
+from slrresearch.core.feedback import KIND_LABELS as REVIEW_KIND_LABELS  # noqa: E402
+from slrresearch.pipeline.human_feedback import decision_from_case  # noqa: E402
+
+
+def review_choice(decision: str) -> str:
+    return {"accept": "accepter la preuve", "reject": "rejeter la preuve"}.get(decision, decision)
+
+
+def evidence_decision(case: dict, decision: str, justification: str, run: str) -> dict:
+    return decision_from_case(case, decision, justification, run).model_dump()
+
+
+def applied_rows(applied: list[dict]) -> list[dict]:
+    return [{"Type": REVIEW_KIND_LABELS.get(a["kind"], a["kind"]), "Décision": review_choice(a["decision"]),
+             "Tranché par": a["decided_by"], "Phrase": short(a.get("quote", ""), 120)} for a in applied]
+
+
+def self_evaluation_rows(metrics: dict) -> list[dict]:
+    rows = []
+    for kind, stats in metrics["by_kind"].items():
+        if not stats["decisions"]:
+            continue
+        rows.append({
+            "Type de cas": REVIEW_KIND_LABELS.get(kind, kind),
+            "Décisions humaines": stats["decisions"],
+            "Accord du RAG": percent(stats["rag_accuracy"]),
+            "Erreurs du RAG": percent(stats["rag_error_rate"]),
+            "Le RAG décide seul ?": ("oui (fiable)" if stats["rag_trusted"] else
+                                     "oui (corrigé : il se trompe systématiquement)" if stats["rag_corrected"] else
+                                     "non : l'humain est sollicité"),
+        })
+    return rows

@@ -257,6 +257,7 @@ def quality_stage(
     judge: Judge | None = None,
     relevance_checker: RelevanceChecker | None = None,
     evidence_repairer: EvidenceRepairer | None = None,
+    review_policy=None,
     objective: str = "Produire une note de synthèse SLR dont chaque affirmation est soutenue.",
 ) -> QualityOutcome:
     """TD08 : Search → Screening → RAG → Writing → Quality, puis réparation routée par Quality.
@@ -275,6 +276,21 @@ def quality_stage(
 
     question_by_rq = {q.identifier: q.question for q in questions}
     relevance_cache: dict[str, str | None] = {}  # un seul avis LLM par affirmation
+    human_cache: dict[str, tuple[str | None, str]] = {}  # humain dans la boucle : une résolution par affirmation
+
+    def human_verdict(claim: dict) -> tuple[str | None, str]:
+        """Décision déjà connue pour une preuve contestée (mémoire humaine ou RAG fiable), sinon (None, "")."""
+        if review_policy is None:
+            return None, ""
+        if claim["id"] not in human_cache:
+            human_cache[claim["id"]] = review_policy.quality_flag(question_by_rq.get(claim["rq_id"], ""),
+                                                                  claim.get("evidence_quote", ""))
+        return human_cache[claim["id"]]
+
+    def remembered(claim: dict) -> bool:
+        from slrresearch.core.feedback import case_key
+        return review_policy is not None and case_key(question_by_rq.get(claim["rq_id"], ""),
+                                                      claim.get("evidence_quote", "")) in review_policy.memory
 
     def evaluate(report: dict) -> QualityReport:
         quality = evaluate_rules(report, evidence, required_rqs)
@@ -284,15 +300,29 @@ def quality_stage(
             if missing := missing_numbers(claim["text"], claim.get("evidence_quote", "")):
                 problems[claim["id"]] = f"Chiffre(s) absent(s) de la citation : {', '.join(missing)}."
         if relevance_checker is not None:
-            unseen = [{**c, "question": question_by_rq.get(c["rq_id"], "")} for c in claims if c["id"] not in relevance_cache]
+            # Une preuve déjà tranchée par l'humain n'est pas resoumise au juge LLM (appel économisé).
+            unseen = [{**c, "question": question_by_rq.get(c["rq_id"], "")} for c in claims
+                      if c["id"] not in relevance_cache and not remembered(c)]
             try:
-                verdicts = relevance_checker(unseen)
+                verdicts = relevance_checker(unseen) if unseen else {}
             except ValueError:  # réponse invalide : on ne bloque pas la chaîne
                 verdicts = {}
             relevance_cache.update({c["id"]: verdicts.get(c["id"]) for c in unseen})
             for claim in claims:
                 if (reason := relevance_cache.get(claim["id"])) and claim["id"] not in problems:
                     problems[claim["id"]] = f"Preuve hors sujet pour {claim['rq_id']} : {reason}"
+        for claim in claims:
+            if remembered(claim) and claim["id"] not in problems:
+                problems[claim["id"]] = "décision humaine à appliquer"  # placeholder, résolu juste en dessous
+        for claim_id in list(problems):
+            claim = next(c for c in claims if c["id"] == claim_id)
+            decision, by = human_verdict(claim)
+            if decision == "accept":  # l'humain (ou le RAG fiable) maintient la preuve : la contestation tombe
+                del problems[claim_id]
+            elif decision == "reject":
+                problems[claim_id] = f"Preuve rejetée ({by})."
+            elif problems[claim_id] == "décision humaine à appliquer":
+                del problems[claim_id]
         quality = apply_extra_findings(quality, problems, len(claims))
         if judge is not None:
             try:
