@@ -20,12 +20,16 @@ STATUS_LABELS = {
     "duplicate": "Phrase déjà retenue pour une autre RQ",
     "no_evidence": "Abstention : aucune phrase ne répond",
     "no_passage": "Aucun passage retrouvé dans l'étude",
+    "error": "Erreur d'appel (LLM / réseau) : couple non traité",
+    "skipped": "Non tenté : erreurs répétées sur les couples précédents",
 }
 OUTCOME_LABELS = {
     "evidence": "Preuve sélectionnée",
     "abstained": "Abstention",
     "rejected": "Propositions rejetées",
     "no_passage": "Aucun passage",
+    "error": "Erreur d'appel",
+    "skipped": "Non tenté",
 }
 SECTION_LABELS = {
     "abstract": "résumé", "introduction": "introduction", "methods": "méthodes", "results": "résultats",
@@ -56,6 +60,8 @@ def rag_behaviour(payload: dict, repaired: int = 0) -> dict:
 
     sections = Counter(SECTION_LABELS.get(s, s) for t in traces for s in t.get("evidence_sections", []))
     no_passage = sum(1 for t in traces if t.get("outcome") == "no_passage")
+    errors = sum(1 for t in traces if t.get("outcome") == "error")
+    skipped = sum(1 for t in traces if t.get("outcome") == "skipped")
     return {
         "pairs": pairs,
         "pairs_with_evidence": len(answered),
@@ -70,6 +76,8 @@ def rag_behaviour(payload: dict, repaired: int = 0) -> dict:
         "abstentions": statuses["no_evidence"],
         "abstention_rate": _rate(statuses["no_evidence"], pairs),
         "no_passage": no_passage,
+        "errors": errors,
+        "skipped": skipped,
         "repaired": repaired,
         "fulltext": by_source("fulltext"),
         "abstract": by_source("abstract"),
@@ -85,6 +93,10 @@ def cause_rows(payload: dict) -> list[dict]:
     no_passage = sum(1 for t in payload.get("traces", []) or [] if t.get("outcome") == "no_passage")
     if no_passage:
         counts[("no_passage", "Le retrieval n'a renvoyé aucun chunk pour ce couple.")] += no_passage
+    for t in payload.get("traces", []) or []:  # erreurs regroupées par type (le message complet est dans la trace)
+        if t.get("outcome") in {"error", "skipped"}:
+            cause = (t.get("error") or "").split(":")[0] if t["outcome"] == "error" else "Disjoncteur ouvert"
+            counts[(t["outcome"], cause or "inconnue")] += 1
     return [{"Type": STATUS_LABELS.get(status, status), "Cause": reason, "Nombre": n}
             for (status, reason), n in counts.most_common()]
 
@@ -146,6 +158,8 @@ def behaviour_markdown(payload: dict, titles: dict[str, str] | None = None, repa
         f"| Abstentions (aucune phrase ne répond) | {b['abstentions']} ({_pct(b['abstention_rate'])} des couples) |",
         f"| Couples sans aucun passage retrouvé | {b['no_passage']} |",
     ]
+    if b["errors"] or b["skipped"]:
+        lines.append(f"| Couples non traités : erreur d'appel / non tentés | {b['errors']} / {b['skipped']} |")
     for key, label in (("fulltext", "texte intégral"), ("abstract", "résumé seul")):
         group = b[key]
         if group["pairs"]:

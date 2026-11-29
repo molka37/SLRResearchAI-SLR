@@ -62,6 +62,11 @@ does not depend on `synthesis/`). To add a stage: new sub-package, wired in `pip
 - `pipeline/slr_quality.py`: adapter from synthesis to the TD08 quality supervisor; repairs are routed by
   `repair_target` (`quality→writing→quality` or `quality→rag→writing→quality`). Supervisor budgets are
   raised (`max_handoffs=11`, `budget=10`) because the defaults stop before the second Quality pass.
+- Failure isolation (`core/failures.FailureLog`): each (RQ, paper) pair in `evidence_stage` and each LLM call in
+  `quality_stage` (judge, relevance, `quality→rag` repair) is an isolated unit — an exception left after retries marks
+  that unit (`outcome="error"` in traces, `errors` in artifacts, `evidence_errors`/`quality_errors` in `flow`) and the
+  stage continues; after 3 consecutive failures the breaker opens and remaining pairs are `skipped`. Facet-provider
+  failures fall back to generic facets. New LLM calls inside a stage should follow the same pattern.
 - `SLRConfig.on_event(kind, **data)` is the live-progress hook used by the UI (`ui/events.py`), which
   appends to `events.jsonl` in the run directory.
 

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pydantic import BaseModel, Field
 
 from slrresearch.core.evidence import EvidenceItem
+from slrresearch.core.failures import FailureLog
 from slrresearch.quality.orchestrator import full_supervisor_run
 from slrresearch.quality.quality_agent import evaluate_rules
 from slrresearch.quality.quality_models import ClaimFinding, OrchestrationResult, QualityReport
@@ -198,6 +199,7 @@ class QualityOutcome:
     result: OrchestrationResult
     history: list[QualityReport]
     added_evidence: list[EvidenceItem] = field(default_factory=list)  # preuves trouvées par la réparation RAG
+    errors: list[dict] = field(default_factory=list)  # échecs isolés (juge, pertinence, réparation) ; la boucle continue
 
     @property
     def kept_added_evidence(self) -> list[EvidenceItem]:
@@ -214,6 +216,10 @@ class QualityOutcome:
         """Preuves dont l'affirmation a été retirée par le WritingAgent de réparation."""
         kept = {c["id"] for c in self.final_report.get("claims", [])}
         return {eid for c in self.draft.get("claims", []) if c["id"] not in kept for eid in c["evidence_ids"]}
+
+
+ERROR_STEP_LABELS = {"judge": "Juge LLM", "relevance": "Contrôle de pertinence (LLM)",
+                     "repair": "Réparation quality→rag"}
 
 
 _SEGMENT = re.compile(r".*?\[(E\d+)\]\s*", re.S)
@@ -259,13 +265,20 @@ def quality_stage(
     evidence_repairer: EvidenceRepairer | None = None,
     review_policy=None,
     objective: str = "Produire une note de synthèse SLR dont chaque affirmation est soutenue.",
+    failures: FailureLog | None = None,
 ) -> QualityOutcome:
     """TD08 : Search → Screening → RAG → Writing → Quality, puis réparation routée par Quality.
 
     Avec `evidence_repairer`, la réparation `quality→rag` relance une recherche pour chaque affirmation
     signalée (une seule tentative par affirmation) ; la preuve trouvée, vérifiée mot pour mot comme les
     autres, remplace l'affirmation au passage suivant du Writer, puis Quality la réévalue.
+
+    Les appels LLM (juge, contrôle de pertinence, réparation) sont isolés : un échec est tracé dans
+    `QualityOutcome.errors` et le contrôle déterministe fait foi. Une affirmation dont la pertinence n'a
+    pas pu être vérifiée (erreur d'appel) est retentée à l'évaluation suivante ; après plusieurs échecs
+    de réparation d'affilée, les réparations restantes ne sont plus tentées (le Writer retire l'affirmation).
     """
+    failures = failures if failures is not None else FailureLog()
     required_rqs = {q.identifier for q in questions}
     evidence = list(evidence)  # complétée par les preuves de réparation
     added: list[EvidenceItem] = []
@@ -305,7 +318,12 @@ def quality_stage(
                       if c["id"] not in relevance_cache and not remembered(c)]
             try:
                 verdicts = relevance_checker(unseen) if unseen else {}
-            except ValueError:  # réponse invalide : on ne bloque pas la chaîne
+            except ValueError as exc:  # réponse invalide : on ne bloque pas la chaîne (et on ne redemande pas)
+                failures.record("relevance", exc, counts=False, claims=[c["id"] for c in unseen])
+                verdicts = {}
+            except Exception as exc:  # noqa: BLE001 - appel en échec : non vérifiées, retentées au tour suivant
+                failures.record("relevance", exc, counts=False, claims=[c["id"] for c in unseen])
+                unseen = []
                 verdicts = {}
             relevance_cache.update({c["id"]: verdicts.get(c["id"]) for c in unseen})
             for claim in claims:
@@ -327,8 +345,8 @@ def quality_stage(
         if judge is not None:
             try:
                 quality = judge(report, quality)
-            except ValueError:  # réponse du juge invalide : le contrôle déterministe fait foi
-                pass
+            except Exception as exc:  # noqa: BLE001 - juge invalide ou injoignable : le contrôle déterministe fait foi
+                failures.record("judge", exc, counts=False, revision=len(history))
         history.append(quality.model_copy(update={"revision": len(history)}))
         return quality
 
@@ -346,7 +364,15 @@ def quality_stage(
         claims = {c["id"]: c for c in state.report.get("claims", [])}
         for claim_id in sorted(flagged_claim_ids(state.quality) - attempted):
             attempted.add(claim_id)
-            if claim_id not in claims or (found := evidence_repairer(claims[claim_id])) is None:
+            if claim_id not in claims or failures.tripped:
+                continue
+            try:
+                found = evidence_repairer(claims[claim_id])
+            except Exception as exc:  # noqa: BLE001 - réparation en échec : le Writer retirera l'affirmation
+                failures.record("repair", exc, claim_id=claim_id)
+                continue
+            failures.success()
+            if found is None:
                 continue
             item = found.model_copy(update={"id": f"E{_next_evidence_number(evidence)}"})
             evidence.append(item)
@@ -364,7 +390,7 @@ def quality_stage(
     }
     state = build_state({}, evidence, objective, budget=QUALITY_BUDGET)
     result = full_supervisor_run(state, workers, evaluate, max_handoffs=QUALITY_MAX_HANDOFFS)
-    return QualityOutcome(draft=draft, result=result, history=history, added_evidence=added)
+    return QualityOutcome(draft=draft, result=result, history=history, added_evidence=added, errors=failures.entries)
 
 
 def _next_evidence_number(evidence: list[EvidenceItem]) -> int:
@@ -390,6 +416,9 @@ def quality_report_markdown(outcome: QualityOutcome) -> list[str]:
     if unsupported:
         lines += ["", "Affirmations signalées à la première évaluation :"]
         lines += [f"- `{f.claim_id}` : {f.reason}" for f in unsupported]
+    if outcome.errors:
+        lines += ["", "Appels en échec pendant le contrôle (isolés : le contrôle déterministe a fait foi) :"]
+        lines += [f"- {ERROR_STEP_LABELS.get(e['step'], e['step'])} : {e['error']}" for e in outcome.errors]
     notes = outcome.final_report.get("revision_notes", [])
     if notes:
         lines += ["", "Révisions appliquées par le WritingAgent :"] + [f"- {n}" for n in notes]

@@ -413,7 +413,8 @@ def rag_counts_line(evidence_payload: dict) -> str:
     """Les nombres bruts derrière les taux, sur une ligne."""
     b = rag_behaviour(evidence_payload)
     return (f"{b['pairs']} couples (RQ, étude) · {b['proposals']} propositions du LLM · {b['selected']} sélectionnées · "
-            f"{b['verification_rejects']} rejetées · {b['abstentions']} abstentions · {b['no_passage']} sans passage")
+            f"{b['verification_rejects']} rejetées · {b['abstentions']} abstentions · {b['no_passage']} sans passage"
+            + (f" · {b['errors']} en erreur · {b['skipped']} non tentés" if b["errors"] or b["skipped"] else ""))
 
 
 RESULT_FILTERS = ["Tous", *OUTCOME_LABELS.values()]

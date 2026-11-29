@@ -67,6 +67,7 @@ from slrresearch.protocol.search_plan import SEARCH_CONCEPTS, build_few_shot_pro
 from slrresearch.synthesis.td07_runtime import build_report_markdown
 from slrresearch.pipeline.slr_quality import quality_report_markdown, quality_stage, validated_execution
 from slrresearch.pipeline.human_feedback import build_review_queue, feedback_metrics, review_markdown
+from slrresearch.core.failures import FailureLog
 from slrresearch.reporting.agreement import cohen_kappa
 from slrresearch.reporting.prisma import build_prisma_svg
 from slrresearch.reporting.references import write_reference_exports
@@ -816,6 +817,7 @@ class EvidenceOutcome:
     rejected: list[dict]
     traces: list[dict]
     facets_by_rq: dict[str, list[EvidenceFacet]]
+    errors: list[dict] = field(default_factory=list)  # échecs isolés (facettes, couples) ; le stage continue
 
 
 CONTEXT_BLOCK = re.compile(r"\[PAPER (?P<paper>[^\]]+)\] \[CHUNK (?P<chunk>[^\]]+)\] \[PAGE (?P<page>\d+)\]\n", re.S)
@@ -1062,7 +1064,16 @@ def evidence_stage(
     max_evidence_per_pair: int = 1,
     retrieval: RetrievalConfig | None = None,
     review_policy=None,
+    failures: FailureLog | None = None,
 ) -> EvidenceOutcome:
+    """Preuves vérifiées pour chaque couple (RQ, étude).
+
+    Chaque couple est une unité de travail isolée : un échec (LLM, réseau, quota) après les nouvelles
+    tentatives marque le couple `error` sans perdre les autres. Après plusieurs échecs d'affilée, le
+    disjoncteur de `failures` s'ouvre et les couples restants sont marqués `skipped` (non tentés).
+    Un fournisseur de facettes en échec bascule sur les facettes génériques.
+    """
+    failures = failures if failures is not None else FailureLog()
     used_quotes: dict[str, str] = {}  # clé de citation -> RQ qui l'a retenue la première
     items: list[EvidenceItem] = []
     rejected: list[dict] = []
@@ -1071,7 +1082,11 @@ def evidence_stage(
     total = len(list(questions)) * len(documents)
     done = 0
     for rq in questions:
-        facets = facet_provider(rq.identifier, rq.question)
+        try:
+            facets = facet_provider(rq.identifier, rq.question)
+        except Exception as exc:  # noqa: BLE001 - repli local : facettes génériques
+            failures.record("facets", exc, counts=False, rq_id=rq.identifier)
+            facets = default_facet_provider(rq.identifier, rq.question)
         facets_by_rq[rq.identifier] = facets
         # Requêtes complémentaires : termes anglais du plan + requête conseillée de chaque facette.
         extra = [*(retrieval_queries or {}).get(rq.identifier, []), *(f.query_hint for f in facets)]
@@ -1082,33 +1097,46 @@ def evidence_stage(
             chunks = document_chunks(doc, chunk_size, chunk_overlap)
             if not chunks:
                 continue
-            state = run_adaptive_retrieval(
-                rq.question, facets, chunks, tools, decider, k=k,
-                max_iterations=max_iterations, memory_limit=memory_limit,
-            )
             # Trace du couple, lue par le rapport et l'interface (suivi du RAG : sélection, rejets, causes).
             trace = {
                 "rq_id": rq.identifier,
                 "paper_id": doc.paper_id,
                 "source": "abstract" if doc.paper_id in (abstract_only or set()) else "fulltext",
-                "status": state.status,
-                "retrieval_calls": state.retrieval_calls,
-                "searches": [{"tool": e.tool, "query": e.query[:200], "found": e.found} for e in state.trace],
                 "chunks_total": len(chunks),
-                "covered_facets": state.covered_facets,
-                "missing_facets": state.missing_facets,
-                "selected": [{"chunk_id": c["chunk_id"], "page": c["page"], "section": c.get("section", ""),
-                              "score": round(c.get("retrieval_score", 0.0), 3)} for c in state.selected_chunks],
+                "retrieval_calls": 0,
                 "proposals": 0, "evidence_ids": [], "outcome": "no_passage",
             }
             traces.append(trace)
-            if not state.selected_chunks:
+            if failures.tripped:
+                trace.update(outcome="skipped", error="Non tenté : erreurs répétées sur les couples précédents.")
                 continue
-            kept, refused = extract_pair_evidence(
-                rq.identifier, doc.paper_id, rq.question, state.selected_chunks, extractor,
-                min_quote_words=min_quote_words, max_evidence=max_evidence_per_pair, used_quotes=used_quotes,
-                review_policy=review_policy,
-            )
+            try:
+                state = run_adaptive_retrieval(
+                    rq.question, facets, chunks, tools, decider, k=k,
+                    max_iterations=max_iterations, memory_limit=memory_limit,
+                )
+                trace.update({
+                    "status": state.status,
+                    "retrieval_calls": state.retrieval_calls,
+                    "searches": [{"tool": e.tool, "query": e.query[:200], "found": e.found} for e in state.trace],
+                    "covered_facets": state.covered_facets,
+                    "missing_facets": state.missing_facets,
+                    "selected": [{"chunk_id": c["chunk_id"], "page": c["page"], "section": c.get("section", ""),
+                                  "score": round(c.get("retrieval_score", 0.0), 3)} for c in state.selected_chunks],
+                })
+                if not state.selected_chunks:
+                    failures.success()
+                    continue
+                kept, refused = extract_pair_evidence(
+                    rq.identifier, doc.paper_id, rq.question, state.selected_chunks, extractor,
+                    min_quote_words=min_quote_words, max_evidence=max_evidence_per_pair, used_quotes=used_quotes,
+                    review_policy=review_policy,
+                )
+            except Exception as exc:  # noqa: BLE001 - échec isolé au couple : les autres continuent
+                entry = failures.record("evidence", exc, rq_id=rq.identifier, paper_id=doc.paper_id)
+                trace.update(outcome="error", error=entry["error"])
+                continue
+            failures.success()
             rejected += refused
             sections = {c["chunk_id"]: c.get("section", "") for c in state.selected_chunks}
             for verified in kept:
@@ -1123,7 +1151,7 @@ def evidence_stage(
             trace["outcome"] = ("evidence" if kept else "abstained" if any(r["status"] == "no_evidence" for r in refused)
                                 else "rejected")
             trace["causes"] = [{"status": r["status"], "reason": r["reason"]} for r in refused]
-    return EvidenceOutcome(items, rejected, traces, facets_by_rq)
+    return EvidenceOutcome(items, rejected, traces, facets_by_rq, failures.entries)
 
 
 def make_evidence_repairer(
@@ -1196,7 +1224,8 @@ def make_evidence_repairer(
 
 def rag_payload(outcome: EvidenceOutcome) -> dict:
     """Preuves, rejets et traces au format de `slr_evidence.json` (lu par le rapport et l'interface)."""
-    return {"evidence": [e.model_dump() for e in outcome.items], "rejected": outcome.rejected, "traces": outcome.traces}
+    return {"evidence": [e.model_dump() for e in outcome.items], "rejected": outcome.rejected, "traces": outcome.traces,
+            "errors": outcome.errors}
 
 
 def make_rule_based_planner(facets_by_rq: dict[str, list[EvidenceFacet]]):
@@ -1519,6 +1548,16 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     paper_years = {p.id: p.year for p in search_artifact.papers}
     abstract_ids = {d.paper_id for d in abstracts}
     retrieval_queries = rq_retrieval_queries(outcome.questions, plan.query_plan, concepts)
+
+    def failure_event(agent: str):
+        def notify(entry: dict) -> None:
+            where = " × ".join(str(entry[k]) for k in ("rq_id", "paper_id", "claim_id") if entry.get(k))
+            detail = f"Échec isolé ({where}) : {entry['error_type']}" if where else f"Échec isolé : {entry['error_type']}"
+            if entry.get("breaker_opened"):
+                detail += " · erreurs répétées : les appels restants ne sont plus tentés"
+            emit("agent_detail", agent=agent, detail=detail)
+        return notify
+
     evid = evidence_stage(
         documents, outcome.questions, embeddings=components.embeddings, extractor=components.extractor,
         facet_provider=components.facet_provider, decider=components.decider,
@@ -1528,6 +1567,7 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
         retrieval_queries=retrieval_queries, max_evidence_per_pair=components.evidence_per_pair,
         retrieval=components.retrieval, memory_limit=components.evidence_memory,
         review_policy=components.review_policy,
+        failures=FailureLog(on_failure=failure_event("evidence")),
     )
     evidence_payload = {"required_rqs": sorted({e.rq_id for e in evid.items}), **rag_payload(evid)}
     _write_json(artifacts / "slr_evidence.json", evidence_payload)
@@ -1539,10 +1579,14 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
                 proposal_selection_rate=behaviour["proposal_selection_rate"], evidence_proposals=behaviour["proposals"])
     flow.update(evidence_verified=len(evid.items), evidence_rejected=len(evid.rejected) - abstained - duplicates,
                 evidence_abstained=abstained, evidence_duplicates=duplicates,
-                rqs_with_evidence=len({e.rq_id for e in evid.items}))
-    log("TD05-06 preuves", "done", verified=len(evid.items), rejected=len(evid.rejected) - abstained, abstained=abstained)
+                rqs_with_evidence=len({e.rq_id for e in evid.items}),
+                evidence_errors=behaviour["errors"], evidence_skipped=behaviour["skipped"])
+    log("TD05-06 preuves", "done", verified=len(evid.items), rejected=len(evid.rejected) - abstained, abstained=abstained,
+        errors=behaviour["errors"], skipped=behaviour["skipped"], facet_fallbacks=sum(e["step"] == "facets" for e in evid.errors))
+    failed = behaviour["errors"] + behaviour["skipped"]
     emit("agent_done", agent="evidence", status="done" if evid.items else "halted",
-         summary=f"{len(evid.items)} preuves vérifiées · {flow['rqs_with_evidence']}/{len(outcome.questions)} questions couvertes")
+         summary=f"{len(evid.items)} preuves vérifiées · {flow['rqs_with_evidence']}/{len(outcome.questions)} questions couvertes"
+         + (f" · {failed} couple(s) non traité(s) après erreur" if failed else ""))
     titles = {p.id: p.title for p in search_artifact.papers}
 
     def write_review(flagged: dict[str, str]) -> None:
@@ -1600,6 +1644,7 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
             retrieval=components.retrieval, memory_limit=components.evidence_memory,
         ) if components.repair_evidence else None,
         review_policy=components.review_policy,
+        failures=FailureLog(on_failure=failure_event("quality")),
     )
     # Preuves sélectionnées par le RAG mais contestées par la 1re évaluation qualité → cas à valider.
     first = quality.history[0] if quality.history else None
@@ -1611,12 +1656,13 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
     _write_json(artifacts / "quality_check.json", {
         "status": quality.result.status, "transitions": quality.result.transitions,
         "history": [q.model_dump() for q in quality.history],
+        "errors": quality.errors,
         "handoffs": [h.model_dump(exclude={"artifact"}) | {"artifact_keys": sorted(h.artifact)} for h in quality.result.handoffs],
     })
     final = quality.result.state.quality
-    flow.update(quality_verdict=final.verdict, quality_score=round(final.score, 3))
+    flow.update(quality_verdict=final.verdict, quality_score=round(final.score, 3), quality_errors=len(quality.errors))
     log("TD08 qualité", quality.result.status, verdict=final.verdict, score=round(final.score, 3),
-        evaluations=len(quality.history), llm_judge=components.quality_judge is not None)
+        evaluations=len(quality.history), llm_judge=components.quality_judge is not None, errors=len(quality.errors))
     emit("agent_done", agent="quality", summary=f"Verdict {final.verdict} · score {final.score:.0%}")
     repaired = quality.kept_added_evidence  # preuves trouvées par la réparation quality→rag et conservées
     if quality.added_evidence:
@@ -1683,6 +1729,8 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
             ("Preuves rejetées par la vérification", flow.get("evidence_rejected")),
             ("Couples (RQ, étude) sans phrase pertinente (abstention)", flow.get("evidence_abstained")),
             ("Phrases déjà retenues pour une autre RQ (écartées)", flow.get("evidence_duplicates") or None),
+            ("Couples (RQ, étude) en erreur d'appel (LLM / réseau)", flow.get("evidence_errors") or None),
+            ("Couples (RQ, étude) non tentés après erreurs répétées", flow.get("evidence_skipped") or None),
             ("Preuves de remplacement trouvées par le contrôle qualité (nouvelle recherche)", flow.get("evidence_repaired")),
         ]
         lines += [f"| {label} | {value} |" for label, value in rows if value is not None]
