@@ -7,6 +7,7 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from slrresearch.core import config  # noqa: E402
 from slrresearch.pipeline.slr_components import build_offline_components  # noqa: E402
+from slrresearch.ui import auth  # noqa: E402
 from slrresearch.ui import run_service as rs  # noqa: E402
 
 PID = "W4410813691"
@@ -29,7 +30,9 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "Settings", lambda **kw: real(groq_api_key="", groq_model="modele-test", **kw))
     monkeypatch.setattr(rs, "live_readiness", lambda settings=None, timeout=4.0: [Ready(True)])
     monkeypatch.setattr(rs, "build_live_components", lambda settings=None, **kw: build_offline_components(ROOT / "data" / "course_artifacts"))
-    return AppTest.from_file(APP, default_timeout=60).run()
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state[auth.SESSION_KEY] = "admin"  # connexion déjà faite (l'écran de connexion est testé à part)
+    return at.run()
 
 
 def launch(at, topic=TOPIC):

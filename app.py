@@ -18,6 +18,7 @@ from pathlib import Path
 import streamlit as st
 
 from slrresearch.core.config import Settings
+from slrresearch.ui import auth
 from slrresearch.ui import run_service as rs
 from slrresearch.ui import views as vw
 
@@ -264,6 +265,9 @@ def sidebar(busy: bool) -> None:
             st.session_state["_history_map"] = labels
             st.selectbox("Analyses précédentes", list(labels), key="history_pick", index=None,
                          placeholder="Ouvrir une analyse…", disabled=busy, on_change=open_history)
+        st.divider()
+        st.caption(f"Connecté : {st.session_state.get(auth.SESSION_KEY, '')}")
+        st.button("Se déconnecter", key="logout_btn", disabled=busy, on_click=logout, use_container_width=True)
 
 
 # ---------------------------------------------------------------------------
@@ -725,7 +729,31 @@ def results_view(current: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def login_view() -> None:
+    """Écran de connexion : l'application reste inaccessible tant que l'utilisateur n'est pas authentifié."""
+    _, col, _ = st.columns([1, 1.2, 1])
+    with col:
+        hero("SLRResearchAI", "Connexion", "Identifiez-vous pour accéder à l'interface.")
+        with st.form("login_form"):
+            user = st.text_input("Identifiant", key="login_user")
+            password = st.text_input("Mot de passe", type="password", key="login_password")
+            submitted = st.form_submit_button("Se connecter", type="primary", use_container_width=True)
+        if submitted:
+            if auth.check_credentials(user, password):
+                st.session_state[auth.SESSION_KEY] = user.strip()
+                st.session_state.pop("login_password", None)
+                st.rerun()
+            st.error("Identifiant ou mot de passe incorrect.")
+
+
+def logout() -> None:
+    st.session_state.pop(auth.SESSION_KEY, None)
+
+
 def main() -> None:
+    if not st.session_state.get(auth.SESSION_KEY):
+        login_view()
+        return
     if pending := st.session_state.pop("_pending_run", None):
         st.session_state["current_run"] = pending  # appliqué avant la création du widget
         st.session_state.pop("_new", None)

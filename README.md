@@ -22,6 +22,8 @@ Sous Windows (PowerShell), l'environnement s'active avec `.venv\Scripts\Activate
 
 ## Interface
 
+0. **Connexion** : identifiant et mot de passe (par défaut `admin` / `admin`, modifiables via
+   `SLR_UI_USER` et `SLR_UI_PASSWORD` dans `.env`).
 1. **Accueil** : un champ pour le sujet, un bouton, les sept agents présentés.
 2. **Analyse en direct** : barre de progression, agent actif et ce qu'il fait, activité en temps réel
    (bases interrogées, documents lus, appels au modèle), durée de chaque agent.
