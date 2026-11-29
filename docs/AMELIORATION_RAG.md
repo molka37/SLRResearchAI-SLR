@@ -270,3 +270,66 @@ presque exactes (proposé, jamais appliqué seul, à partir de 8 décisions).
 **Application** : comme pour la sélection des études, les décisions sont appliquées à la relance (cache LLM :
 relance rapide). Une citation presque exacte acceptée devient une preuve dont le texte est la phrase exacte de la
 source ; une preuve contestée et maintenue n'est plus soumise au juge LLM (appel économisé).
+
+# Précision, rappel et abstentions du RAG
+
+Le banc mesurait déjà le **rappel** sous d'autres noms : « couples trouvés » (rappel par couple : au moins une
+réponse est présentée au LLM), « réponses dans le contexte » (rappel@k des phrases annotées), MRR, rang 1 et
+top 3 (qualité du classement). Il manquait la **précision**, et tout ce qui porte sur les preuves réellement
+retenues par le LLM. Calculs : `rag/evidence_metrics.py` (matrice par couple), `core/stats.py` (intervalle de
+Wilson) ; tableaux dans [`RAG_METRIQUES.md`](RAG_METRIQUES.md) (entrée 17 et section « Preuves réelles »).
+
+## Précision du contexte@k (banc à oracle, configuration live finale)
+
+Passages envoyés au LLM qui contiennent une réponse annotée, sur les 9 couples annotés :
+
+| | FR | EN |
+|---|---:|---:|
+| Tous les couples | 0,73 | 0,79 |
+| Textes intégraux seulement (2 couples) | 0,50 | 0,57 |
+| Passages par contexte (tous / textes intégraux) | 2,0 / 4,0 | 1,9 / 3,5 |
+
+Le contexte est plus court que prévu (≈ 2 passages, pas 6) : un résumé ne fait qu'un passage, et l'agent
+s'arrête dès qu'il a assez de matière. Sur les textes intégraux, environ un passage sur deux est du bruit.
+C'est un indicateur du bruit envoyé au LLM, pas une note ; 2 couples seulement en texte intégral.
+
+## Preuves réelles (rejeux Groq enregistrés, 18 couples : 9 annotés, 9 sans réponse)
+
+| | Avant (run du 25/11) | Lot 1, tirage 1 | Lot 1, tirage 2 | Lot 2 |
+|---|---|---|---|---|
+| Précision stricte des preuves | 0,50 (2/4) | 0,86 (6/7) | 0,71 (5/7) | 0,71 (5/7 ; IC95 0,36–0,92) |
+| Précision relâchée (juge LLM) | 0,50 (2/4) | 0,71 (5/7) | 0,71 (5/7) | 1,00 (7/7) |
+| Couples annotés avec ≥ 1 preuve | 0,44 (4/9) | 0,56 (5/9) | 0,44 (4/9) | 0,44 (4/9) |
+| Couples annotés avec une preuve **conforme** (rappel) | 0,22 (2/9) | 0,44 (4/9) | 0,44 (4/9) | 0,44 (4/9 ; IC95 0,19–0,73) |
+| Abstentions correctes (spécificité) | 1,00 (9/9) | 1,00 (9/9) | 1,00 (9/9) | 1,00 (9/9 ; IC95 0,70–1,00) |
+| VP / FP / FN / VN | 2 / 2 / 5 / 9 | 4 / 1 / 4 / 9 | 4 / 0 / 5 / 9 | 4 / 0 / 5 / 9 |
+| Précision par couple · F1 | 0,50 · 0,31 | 0,80 · 0,57 | 1,00 · 0,61 | 1,00 · 0,61 |
+
+Lecture :
+
+- **Précision des preuves** : 0,50 → 0,71. L'intervalle de confiance reste large (7 preuves).
+- **Rappel** : le nombre de couples annotés qui reçoivent une preuve ne bouge pas (4/9), mais avant, 2 de ces
+  4 preuves étaient non conformes (même phrase générique réutilisée pour RQ1 et RQ3). En ne comptant que les
+  preuves conformes, le rappel passe de 2/9 à 4/9. Il plafonne ensuite à 0,44 : 5 couples annotés restent sans
+  preuve, alors que le banc à oracle les retrouve tous (« couples trouvés » 1,0). **La perte n'est donc plus dans
+  la recherche mais dans le choix du LLM, qui s'abstient** sur ces couples (RQ1 × W4414054255, RQ1 × W4404030263,
+  RQ2 × W7214516386, RQ2 × W4414054255, RQ3 × W4414054255).
+- **Abstentions** : 9/9 dans tous les rejeux. Le système mise sur l'abstention et ne fabrique pas de preuve
+  sur les couples sans réponse ; le prix est le rappel ci-dessus.
+- La précision relâchée vient du juge de pertinence (LLM), pas d'un humain : c'est un proxy. Une validation
+  humaine se note avec `human_valid: true/false` sur les preuves d'un rejeu ; elle n'a pas encore été faite.
+
+`scripts/replay_rag.py` enregistre désormais ces mesures (`metrics.before`, `metrics.after`) dans chaque
+nouveau rejeu ; les deux rejeux existants ont été recalculés à partir de leurs preuves enregistrées, sans
+nouvel appel.
+
+## Les deux autres trous de mesure
+
+- **Sélection des articles** : le kappa compare les règles au LLM, pas le LLM à l'humain. `calculate_metrics.py`
+  (`screening.llm_vs_human`) et le rapport (section PRISMA) donnent maintenant précision, rappel, F1 et kappa
+  du LLM face aux décisions humaines. **Aucun run enregistré n'a encore de décision humaine** (tous les cas
+  arbitrables sont *pending*) : la mesure est vide tant que personne n'a arbitré. Elle ne portera que sur les
+  cas arbitrés, donc les plus difficiles, et non sur un échantillon aléatoire.
+- **Rappel de la recherche bibliographique** : non mesuré. Il faut un ensemble de référence, par exemple les
+  articles cités par une revue existante sur l'IA générative et la maintenance prédictive, puis compter ceux
+  que les requêtes retrouvent.

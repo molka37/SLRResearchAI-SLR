@@ -81,3 +81,27 @@ def test_facettes_des_sondes_identiques_quelle_que_soit_la_graine_de_hachage():
                               text=True, check=True).stdout
 
     assert keywords("7") == keywords("8") == keywords("10")  # 8 et 10 divergeaient de 7 avant la correction
+
+
+def test_precision_du_contexte(metrics):
+    for language in ("fr", "en"):
+        value = metrics[language]["context_precision"]
+        assert value is not None and 0 < value <= 1, language
+        assert metrics[language]["avg_passages"] >= 1
+
+
+def test_rejeux_reels_precision_rappel_abstentions(bench):
+    """Rejeu Groq du lot 2 (enregistré) : 5 preuves conformes sur 7, 4 couples annotés sur 9, 9 abstentions
+    correctes sur 9 ; avant : 2/4 et 2 couples seulement avec une preuve conforme."""
+    rows = rb.live_check_metrics(rb.LIVE_CHECKS_DIR / "2026-11-29-lot2.json", bench)
+    by_draw = {r["draw"]: r["metrics"] for r in rows}
+    after, before = by_draw["après"], by_draw["avant (preuves du run)"]
+    assert after["pairs"] == 18 and after["gold_pairs"] == 9
+    assert (after["evidence_precision_strict"]["k"], after["evidence_precision_strict"]["n"]) == (5, 7)
+    assert after["pair_recall_strict"]["k"] == 4 and after["abstention_accuracy"]["k"] == 9
+    assert after["confusion"] == {"tp": 4, "fp": 0, "fn": 5, "tn": 9}
+    assert before["confusion"] == {"tp": 2, "fp": 2, "fn": 5, "tn": 9}
+    assert before["pair_recall_any"]["k"] == after["pair_recall_any"]["k"] == 4
+    report = "\n".join(rb.render_live_checks(rb.all_live_checks(bench=bench)))
+    assert "0,71 (5/7 ; IC95 0,36–0,92)" in report
+    assert report.count("avant (preuves du run)") == 1  # même run de départ : une seule ligne « avant »

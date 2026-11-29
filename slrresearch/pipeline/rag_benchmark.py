@@ -40,6 +40,7 @@ from slrresearch.pipeline.slr_pipeline import (
 from slrresearch.protocol.query_planning import build_query_plan
 from slrresearch.protocol.query_planning.runner import DEFAULT_TOPIC, SavedResponseModel, load_decomposition
 from slrresearch.rag.agentic_rag import controlled_decider
+from slrresearch.rag.evidence_metrics import format_proportion, pair_confusion
 from slrresearch.rag.rag_artifacts import SourceDocument
 from slrresearch.rag.retrieval import RetrievalConfig
 from slrresearch.rag.rag_models import ProposedEvidence
@@ -50,6 +51,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BENCHMARK_PATH = ROOT / "data" / "rag_benchmark" / "benchmark.json"
 HISTORY_PATH = ROOT / "data" / "rag_benchmark" / "history.jsonl"
 REPORT_PATH = ROOT / "docs" / "RAG_METRIQUES.md"
+LIVE_CHECKS_DIR = ROOT / "data" / "rag_benchmark" / "live_checks"  # rejeux réels (scripts/replay_rag.py)
 # Décomposition réelle des mêmes RQ par gpt-oss-20b (fixture de régression du plan de requêtes) : rejouée
 # sans appel LLM. Le plan est le même pour les RQ françaises et anglaises (ses termes sont toujours anglais).
 QUERY_PLAN_DECOMPOSITION = ROOT / "tests" / "protocol" / "fixtures" / "pdm_live_gpt_oss_20b.json"
@@ -111,10 +113,12 @@ class OracleExtractor:
         rq_id, paper_id = self.rq_by_question[question], first["paper"]
         keys = self.gold.get((rq_id, paper_id), [])
         candidates = candidate_sentences(context)
+        passages = context_passages(context)
         ranks = [i for i, c in enumerate(candidates, 1) if any(k in match_key(c.text) for k in keys)]
         self.records.append({
             "rq_id": rq_id, "paper_id": paper_id, "context_chars": len(context), "candidates": len(candidates),
             "rank": ranks[0] if ranks else None, "visible": _hits(keys, [c.text for c in candidates]),
+            "passages": len(passages), "gold_passages": sum(bool(_hits(keys, [text])) for text in passages),
         })
         picks = [
             ProposedEvidence(answer=c.text, supporting_quote=c.text, paper_id=c.paper_id, chunk_id=c.chunk_id, page=c.page)
@@ -124,6 +128,13 @@ class OracleExtractor:
             return picks
         return picks[0] if picks else ProposedEvidence(answer="", supporting_quote="", paper_id=paper_id,
                                                         chunk_id=first["chunk"], page=int(first["page"]))
+
+
+def context_passages(context: str) -> list[str]:
+    """Textes des passages (blocs [PAPER] [CHUNK] [PAGE]) du contexte envoyé au LLM."""
+    heads = list(BLOCK.finditer(context))
+    return [context[h.end():(heads[i + 1].start() if i + 1 < len(heads) else len(context))]
+            for i, h in enumerate(heads)]
 
 
 def _drop_middle_word(sentence: str) -> str:
@@ -330,6 +341,14 @@ def evaluate_language(bench: Benchmark, language: str, setup: Setup | None = Non
         "pair_hit_rate_fulltext": _rate(sum(r["rank"] is not None for r in fulltext),
                                         sum(bench.sources[pid] == "fulltext" for _, pid in bench.gold)),
         "gold_in_context": _rate(sum(len(r["visible"]) for r in gold_records), fragments),
+        # Précision du contexte@k : passages contenant une réponse annotée ÷ passages envoyés (couples annotés).
+        # Faible par construction (1 ou 2 bonnes phrases sur ~6 passages) : c'est un indicateur du bruit.
+        "context_precision": _rate(sum(r["gold_passages"] for r in gold_records),
+                                   sum(r["passages"] for r in gold_records)),
+        "avg_passages": _rate(sum(r["passages"] for r in records), len(records)),
+        # Les résumés ne font qu'un passage : la précision du contexte se lit surtout sur les textes intégraux.
+        "context_precision_fulltext": _rate(sum(r["gold_passages"] for r in fulltext), sum(r["passages"] for r in fulltext)),
+        "avg_passages_fulltext": _rate(sum(r["passages"] for r in fulltext), len(fulltext)),
         "mrr": _rate(sum(1 / r["rank"] for r in gold_records if r["rank"]), len(bench.gold)),
         "oracle_evidence": len(outcome.items),
         "oracle_evidence_fulltext": sum(item.source == "fulltext" for item in outcome.items),
@@ -416,6 +435,94 @@ def evaluate(bench: Benchmark | None = None, setup: Setup | None = None) -> dict
 
 
 # ---------------------------------------------------------------------------
+# Rejeux réels (LLM) : précision, rappel et abstentions des preuves retenues
+# ---------------------------------------------------------------------------
+
+
+def _draw_label(key: str) -> str:
+    if key == "before":
+        return "avant (preuves du run)"
+    if key == "after":
+        return "après"
+    return key.replace("after_draw_", "après, tirage ")
+
+
+def live_check_metrics(path: Path, bench: Benchmark | None = None) -> list[dict]:
+    """Une ligne par série de preuves (`<nom>_items`) d'un rejeu `scripts/replay_rag.py`, comparée au banc.
+
+    Couples évalués : RQ du banc × études du banc (18). Une preuve est « conforme » quand elle contient une
+    phrase annotée (champ `gold` écrit par le rejeu)."""
+    bench = bench or load_benchmark()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    all_pairs = {(q["rq_id"], d.paper_id) for q in bench.questions for d in bench.documents}
+    # Le rejeu du 27/11 (lot 1) précède l'enregistrement de la configuration par `replay_rag.py`.
+    setting = (data.get("config") or {}).get("retrieval") or "lot 1, BM25"
+    series = sorted(((key[: -len("_items")], items) for key, items in data.items() if key.endswith("_items")),
+                    key=lambda kv: kv[0] != "before")  # « avant » d'abord
+    return [
+        {"file": path.name, "draw": _draw_label(name), "setting": "" if name == "before" else setting,
+         "items_key": json.dumps(items, sort_keys=True, ensure_ascii=False),
+         "metrics": pair_confusion(items, set(bench.gold), all_pairs)}
+        for name, items in series
+    ]
+
+
+def all_live_checks(directory: Path = LIVE_CHECKS_DIR, bench: Benchmark | None = None) -> list[dict]:
+    """Toutes les séries des rejeux, sans répéter une série « avant » identique (même run de départ)."""
+    if not directory.exists():
+        return []
+    bench = bench or load_benchmark()
+    rows, seen = [], set()
+    for path in sorted(directory.glob("*.json")):
+        for row in live_check_metrics(path, bench):
+            if row["items_key"] in seen:
+                continue
+            seen.add(row["items_key"])
+            rows.append(row)
+    return rows
+
+
+def render_live_checks(rows: list[dict]) -> list[str]:
+    if not rows:
+        return []
+    lines = [
+        "## Preuves réelles : précision, rappel et abstentions (rejeux avec le LLM)",
+        "",
+        "Calculé à partir des rejeux réels de `scripts/replay_rag.py` (`data/rag_benchmark/live_checks/`) : "
+        "le banc à oracle ne peut pas mesurer la précision des preuves, puisque l'oracle choisit toujours la "
+        "phrase annotée. Couples évalués : 3 RQ × 6 études = 18, dont 9 avec une réponse annotée et 9 sans. "
+        "**Effectifs très petits** : un couple annoté pèse 0,11 ; chaque taux est suivi de k/n et d'un intervalle "
+        "de confiance à 95 % (Wilson). Les écarts entre lignes restent souvent dans ces intervalles.",
+        "",
+        "- **Précision stricte** : preuves contenant une phrase annotée ÷ preuves retenues.",
+        "- **Précision relâchée (juge LLM)** : preuves non jugées hors sujet par le juge de pertinence. Proxy : une "
+        "phrase non annotée peut être une bonne preuve, mais seule une validation humaine (`human_valid`) le "
+        "confirmerait ; elle n'a pas encore été faite.",
+        "- **Rappel par couple** : couples annotés recevant au moins une preuve (quelle qu'elle soit), puis au moins "
+        "une preuve conforme (= rappel de la matrice).",
+        "- **Abstentions correctes** (spécificité) : couples sans réponse annotée laissés sans preuve.",
+        "- **VP / FP / FN / VN** par couple : VP = preuve conforme ; FP = preuve sur un couple sans réponse, ou "
+        "preuves toutes non conformes ; FN = abstention alors qu'une réponse existe ; VN = abstention correcte. "
+        "Précision par couple = VP ÷ (VP + FP) ; F1 avec le rappel strict.",
+        "",
+        "| Rejeu | Preuves | Précision stricte | Précision relâchée (juge LLM) | Rappel par couple (≥ 1 preuve) "
+        "| Rappel par couple (preuve conforme) | Abstentions correctes | VP / FP / FN / VN | Précision par couple | F1 |",
+        "|---|---:|---|---|---|---|---|---|---|---:|",
+    ]
+    for row in rows:
+        m, c = row["metrics"], row["metrics"]["confusion"]
+        name = f"`{row['file']}` — {row['draw']}" + (f" ({row['setting']})" if row["setting"] else "")
+        f1 = "—" if m["pair_f1"] is None else f"{m['pair_f1']:.2f}".replace(".", ",")
+        lines.append(" | ".join([
+            f"| {name}", str(m["evidence"]), format_proportion(m["evidence_precision_strict"]),
+            format_proportion(m.get("evidence_precision_relaxed_llm")), format_proportion(m["pair_recall_any"]),
+            format_proportion(m["pair_recall_strict"]), format_proportion(m["abstention_accuracy"]),
+            f"{c['tp']} / {c['fp']} / {c['fn']} / {c['tn']}", format_proportion(m["pair_precision"]), f1,
+        ]) + " |")
+    return lines + [""]
+
+
+# ---------------------------------------------------------------------------
 # Historique des mesures
 # ---------------------------------------------------------------------------
 
@@ -476,6 +583,12 @@ COLUMNS = [
     ("en", "mrr", "MRR (EN)"),
     ("fr", "gold_in_context", "Réponses dans le contexte (FR)"),
     ("en", "gold_in_context", "Réponses dans le contexte (EN)"),
+    ("fr", "context_precision", "Précision du contexte@k (FR)"),
+    ("en", "context_precision", "Précision du contexte@k (EN)"),
+    ("fr", "context_precision_fulltext", "Précision du contexte@k, textes intégraux (FR)"),
+    ("en", "context_precision_fulltext", "Précision du contexte@k, textes intégraux (EN)"),
+    ("en", "avg_passages", "Passages par contexte (EN)"),
+    ("en", "avg_passages_fulltext", "Passages par contexte, textes intégraux (EN)"),
     ("en", "oracle_evidence", "Preuves oracle (EN)"),
     ("en", "duplicate_quotes_across_rqs", "Phrases réutilisées entre RQ (EN)"),
     ("en", "avg_context_chars", "Contexte moyen, car. (EN)"),
@@ -491,7 +604,7 @@ def _cell(value) -> str:
     return f"{value:.0f}" if isinstance(value, float) and value >= 10 else str(value)
 
 
-def render_report(entries: list[dict]) -> str:
+def render_report(entries: list[dict], live_checks: list[dict] | None = None) -> str:
     lines = [
         "# Métriques du RAG : impact de chaque changement",
         "",
@@ -506,7 +619,10 @@ def render_report(entries: list[dict]) -> str:
         "- **Couples trouvés** : couples (RQ, étude) ayant une réponse annotée, pour lesquels au moins une "
         "réponse figure parmi les phrases proposées au LLM.",
         "- **MRR** : moyenne de 1/rang de la première réponse parmi ces phrases (0 si absente).",
-        "- **Réponses dans le contexte** : part des phrases annotées présentées au LLM.",
+        "- **Réponses dans le contexte** : part des phrases annotées présentées au LLM (= rappel@k des phrases).",
+        "- **Précision du contexte@k** : passages du contexte contenant une réponse annotée ÷ passages envoyés au "
+        "LLM (couples annotés seulement). C'est un indicateur du bruit envoyé au LLM, pas une note : un résumé "
+        "ne fait qu'un passage (précision 1 dès qu'il répond), la valeur utile est celle des textes intégraux.",
         "- **Réponses entières dans un chunk / proposables** : pertes dues au découpage, puis aux filtres de phrases.",
         "- **Réponse au rang 1 / dans le top 3, MRR des chunks** (lot 2) : classement de la 1re recherche sur TOUS "
         "les chunks du document, sans limite de top-k (le top 3 est ce qui entre dans le contexte).",
@@ -526,11 +642,12 @@ def render_report(entries: list[dict]) -> str:
             name = f"{entry['label']} (`{entry['commit'] or '—'}`" + (f", {config})" if config else ")")
             lines.append(f"| {name} | " + " | ".join(cells) + " |")
         lines.append("")
+    lines += render_live_checks(all_live_checks() if live_checks is None else live_checks)
     return "\n".join(lines)
 
 
-def write_report(entries: list[dict], path: Path = REPORT_PATH) -> Path:
-    path.write_text(render_report(entries), encoding="utf-8")
+def write_report(entries: list[dict], path: Path = REPORT_PATH, live_checks: list[dict] | None = None) -> Path:
+    path.write_text(render_report(entries, live_checks), encoding="utf-8")
     return path
 
 

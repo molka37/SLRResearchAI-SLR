@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from slrresearch.rag.diagnostics import rag_behaviour
-from slrresearch.reporting.agreement import cohen_kappa
+from slrresearch.reporting.agreement import cohen_kappa, screening_vs_human
 
 
 def read_json(path: Path, default):
@@ -112,6 +112,8 @@ def calculate_metrics(run_dir: Path) -> dict:
         "comparable_rule_llm_decisions": len(comparable),
         "observed_agreement": safe_rate(agreements, len(comparable)),
         "cohen_kappa": round(kappa, 4) if kappa is not None else None,
+        # Le kappa ci-dessus compare règles et LLM ; ici, le LLM face à l'humain (cas arbitrés seulement).
+        "llm_vs_human": screening_vs_human(screening),
     }
 
     # --------------------------------------------------

@@ -138,6 +138,10 @@ from it, and monkeypatch names such as `build_query_plan` there).
   in `data/rag_benchmark/benchmark.json`, FR and EN questions plus 10 probe questions without plan terms; flags
   `--embeddings dense --hybrid --rerank [--rerank-pool N --rerank-cold] --mmr --section-strength --memory --chunk-size` pick the config, recorded with each
   entry); keep the history. Details: `docs/AMELIORATION_RAG.md`.
+- Precision/recall of the evidence actually kept by the LLM cannot come from the oracle benchmark: they are
+  computed per (RQ, paper) pair (`rag/evidence_metrics.pair_confusion`, Wilson CIs in `core/stats.py`) from the
+  recorded Groq replays in `data/rag_benchmark/live_checks/` and rendered at the end of `docs/RAG_METRIQUES.md`.
+  Always report k/n next to a rate (9 annotated pairs: one pair weighs 0.11).
 
 ### Query planning (`protocol/query_planning/`)
 

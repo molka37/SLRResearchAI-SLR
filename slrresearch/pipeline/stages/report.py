@@ -8,7 +8,9 @@ from slrresearch.pipeline.human_feedback import review_markdown
 from slrresearch.pipeline.slr_quality import quality_report_markdown, validated_execution
 from slrresearch.pipeline.stages.evidence import rag_payload
 from slrresearch.pipeline.stages.search import RQ_ENGINE, select_rq_queries
+from slrresearch.core.stats import format_proportion
 from slrresearch.rag.diagnostics import behaviour_markdown
+from slrresearch.reporting.agreement import screening_vs_human
 from slrresearch.synthesis.planning_models import EvidenceItem
 from slrresearch.synthesis.td07_runtime import build_report_markdown
 
@@ -97,6 +99,14 @@ def build_slr_report(run: RunState, synthesis, evidence: list[EvidenceItem]) -> 
             lines += ["", f"Décisions automatiques : {s['automatic']} ; humaines : {s['human']} ; en attente : {s['pending']}."]
             if s["llm_used"]:
                 lines.append(f"Filtre à règles et analyse LLM d'accord sur {s['ab_agreement']} article(s), en désaccord sur {s['ab_disagreement']} ; échecs d'appel LLM : {s['llm_errors']}.")
+                vs_human = screening_vs_human(screening.details)
+                if vs_human["human_decided_cases"]:
+                    c = vs_human["confusion"]
+                    lines.append(
+                        f"Analyse LLM face aux {vs_human['human_decided_cases']} décision(s) humaine(s) (cas arbitrés "
+                        f"seulement, donc les plus difficiles) : précision {format_proportion(vs_human['precision'])}, "
+                        f"rappel {format_proportion(vs_human['recall'])} pour l'inclusion "
+                        f"(VP {c['tp']}, FP {c['fp']}, FN {c['fn']}, VN {c['tn']}).")
             else:
                 lines.append("L'analyse LLM n'a pas été exécutée : seuls le filtre à règles et la validation humaine ont décidé.")
             if screening.pending:

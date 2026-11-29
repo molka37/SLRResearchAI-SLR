@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 
+from slrresearch.core.stats import proportion
+
 
 def cohen_kappa(labels_a: list[str], labels_b: list[str]) -> float | None:
     """Kappa de Cohen entre deux séries de décisions alignées.
@@ -33,3 +35,29 @@ def interpret_kappa(kappa: float | None) -> str:
         if kappa <= limit:
             return label
     return "quasi parfait"
+
+
+def screening_vs_human(details: list[dict], positive: str = "include") -> dict:
+    """Précision et rappel du screening LLM (décision B) face à la décision humaine finale.
+
+    Seuls les cas tranchés par un humain (`decided_by == "human"`) servent de référence. Ces cas sont des
+    désaccords ou des incertitudes : l'échantillon est biaisé vers les cas difficiles, ce n'est pas un
+    échantillon aléatoire du corpus. Une décision LLM « uncertain » compte comme non incluse.
+    """
+    cases = [d for d in details if d.get("decided_by") == "human" and d.get("b_decision") and d.get("final_decision")]
+    tp = sum(d["b_decision"] == positive and d["final_decision"] == positive for d in cases)
+    fp = sum(d["b_decision"] == positive and d["final_decision"] != positive for d in cases)
+    fn = sum(d["b_decision"] != positive and d["final_decision"] == positive for d in cases)
+    tn = len(cases) - tp - fp - fn
+    precision, recall = proportion(tp, tp + fp), proportion(tp, tp + fn)
+    p, r = precision["value"], recall["value"]
+    return {
+        "human_decided_cases": len(cases),
+        "llm_uncertain": sum(d["b_decision"] == "uncertain" for d in cases),
+        "confusion": {"tp": tp, "fp": fp, "fn": fn, "tn": tn},
+        "precision": precision,
+        "recall": recall,
+        "f1": round(2 * p * r / (p + r), 3) if p and r else (0.0 if p is not None and r is not None else None),
+        "kappa": (round(k, 4) if (k := cohen_kappa([d["b_decision"] for d in cases],
+                                                    [d["final_decision"] for d in cases])) is not None else None),
+    }

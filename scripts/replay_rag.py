@@ -26,6 +26,7 @@ from slrresearch.pipeline.rag_benchmark import benchmark_query_plan, load_benchm
 from slrresearch.pipeline.slr_components import build_live_components
 from slrresearch.pipeline.slr_pipeline import abstract_fallback_documents, evidence_stage, rq_retrieval_queries
 from slrresearch.pipeline.slr_quality import build_llm_relevance_checker
+from slrresearch.rag.evidence_metrics import pair_confusion
 from slrresearch.rag.rag_artifacts import DocumentManifest, load_rag_handoff
 from slrresearch.screening.artifacts import SearchArtifact
 
@@ -96,6 +97,10 @@ report = {
     "before_items": [{"rq": e["rq_id"], "paper": e["paper_id"], "gold": is_gold(e), "off_topic": old_off.get(f"O{i}"),
                       "quote": e["text"][:160]} for i, e in enumerate(old_items, 1)],
 }
+# Précision, rappel par couple, abstentions et matrice de confusion (repris dans docs/RAG_METRIQUES.md).
+all_pairs = {(q.identifier, d.paper_id) for q in questions for d in documents}
+report["metrics"] = {name: pair_confusion(report[f"{name}_items"], set(gold), all_pairs) for name in ("before", "after")}
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
-print(json.dumps({"config": report["config"], "before": report["before"], "after": report["after"]}, ensure_ascii=False, indent=1))
+print(json.dumps({"config": report["config"], "before": report["before"], "after": report["after"],
+                  "metrics": report["metrics"]}, ensure_ascii=False, indent=1))

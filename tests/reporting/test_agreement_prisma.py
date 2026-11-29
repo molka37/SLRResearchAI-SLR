@@ -134,3 +134,21 @@ def test_pipeline_arrete_tot_ecrit_quand_meme_les_exports(tmp_path):
     result = run_slr(SLRConfig(topic="Utilisation des LLM pour assister le screening des SLR", workdir=workdir), components)
     assert result.halted_at == "Documents"
     assert (workdir / "exports" / "references_all.csv").exists() and (workdir / "prisma_flow.svg").exists()
+
+
+def test_screening_llm_face_a_l_humain():
+    from slrresearch.reporting.agreement import screening_vs_human
+
+    details = [
+        {"decided_by": "human", "b_decision": "include", "final_decision": "include"},
+        {"decided_by": "human", "b_decision": "include", "final_decision": "exclude"},
+        {"decided_by": "human", "b_decision": "uncertain", "final_decision": "include"},
+        {"decided_by": "human", "b_decision": "exclude", "final_decision": "exclude"},
+        {"decided_by": "automatic", "b_decision": "include", "final_decision": "include"},  # pas une référence
+        {"decided_by": "pending", "b_decision": "exclude", "final_decision": None},
+    ]
+    m = screening_vs_human(details)
+    assert m["human_decided_cases"] == 4 and m["llm_uncertain"] == 1
+    assert m["confusion"] == {"tp": 1, "fp": 1, "fn": 1, "tn": 1}
+    assert m["precision"]["value"] == 0.5 and m["recall"]["value"] == 0.5 and m["f1"] == 0.5
+    assert screening_vs_human([])["precision"]["value"] is None
