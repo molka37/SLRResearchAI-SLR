@@ -18,6 +18,7 @@ from pathlib import Path
 
 from slrresearch.core.config import Settings
 from slrresearch.pipeline.slr_components import build_live_components, build_offline_components
+from slrresearch.pipeline.checkpoint import STAGE_LABELS, resume_problem
 from slrresearch.pipeline.slr_pipeline import SLRConfig, ScriptedArbiter, run_slr
 from slrresearch.core.feedback import HumanDecision
 from slrresearch.pipeline.human_feedback import ReviewPolicy, feedback_metrics, feedback_store
@@ -197,9 +198,15 @@ def execute_run(
     human_decisions: dict | None = None,
     evidence_decisions: list[dict] | None = None,
     parent: str | None = None,
+    resume_from: str | None = None,
     api_key: str | None = None,
 ) -> Path:
-    """Lance le pipeline complet dans `workdir`. `human_decisions` : {paper_id: (décision, justification)}."""
+    """Lance le pipeline dans `workdir`. `human_decisions` : {paper_id: (décision, justification)}.
+
+    Avec `parent` et `resume_from`, l'analyse reprend le run `parent` à cette étape : l'amont (même corpus,
+    textes déjà téléchargés) est rechargé au lieu d'être recalculé. Si la reprise est impossible (run
+    antérieur sans point de reprise…), l'analyse est relancée en entier et la raison est notée dans `ui_meta.json`.
+    """
     human = {k: (v[0], v[1]) for k, v in (human_decisions or {}).items()}
     started = time.time()
     events = EventLog(workdir / "events.jsonl")
@@ -227,8 +234,17 @@ def execute_run(
     store = feedback_store(runs_root() / "rag_feedback.jsonl")
     store.add([HumanDecision.model_validate(d) for d in (evidence_decisions or [])])
     components.review_policy = ReviewPolicy.from_store(store)
+    resume_fallback = None
+    if parent and resume_from:
+        source = runs_root() / parent
+        if (resume_fallback := resume_problem(source, resume_from, topic, components.mode)) is None:
+            kwargs.update(resume_from=resume_from, resume_dir=source)
+        else:
+            resume_from = None
     instrument(components, events)
     events("run_start", topic=topic, mode=mode)
+    if resume_fallback:
+        events("agent_detail", agent="framing", detail=f"Reprise impossible ({resume_fallback}) : analyse complète")
     try:
         run_slr(SLRConfig(topic=topic, workdir=workdir, on_event=events, **kwargs), components)
     except BaseException as exc:  # noqa: BLE001 - tracé dans le journal puis remonté à l'interface
@@ -239,6 +255,8 @@ def execute_run(
         "started_at": datetime.fromtimestamp(started).isoformat(timespec="seconds"),
         "duration_s": round(time.time() - started, 1),
         "parent": parent,
+        "resume_from": resume_from,
+        "resume_fallback": resume_fallback,
         "options": {
             "include_terms": include_terms, "exclude_terms": exclude_terms, "llm_screening": llm_screening,
             "llm_planner": llm_planner, "llm_judge": llm_judge, "derive_concepts": derive_concepts, "use_cache": use_cache,

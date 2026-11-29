@@ -38,6 +38,30 @@ def test_decision_humaine_modifie_le_run_sans_ecraser_lancien(runs):
     assert len(rs.list_runs()) == 2
 
 
+def test_relance_reprend_le_run_parent_au_screening(runs):
+    first = rs.execute_run(mode="offline", topic="", workdir=rs.new_run_dir("offline"))
+    second = rs.execute_run(
+        mode="offline", topic="", workdir=rs.new_run_dir("offline"), parent=first.name, resume_from="screening",
+        human_decisions={"W4410813691": ("include", "relecture")},
+    )
+    new = rs.load_run(second)
+    assert new.flow["included"] == 3 and new.meta["resume_from"] == "screening" and new.meta["resume_fallback"] is None
+    events = rs.load_events(second)
+    assert not any(e.get("kind") == "tool" for e in events)  # aucune base interrogée : corpus du run parent
+    state = vw.pipeline_state(events)
+    assert [a["status"] for a in state["agents"]] == ["done"] * 7
+
+
+def test_relance_sans_point_de_reprise_refait_l_analyse_complete(runs):
+    first = rs.execute_run(mode="offline", topic="", workdir=rs.new_run_dir("offline"))
+    (first / "artifacts" / "checkpoint.json").unlink()  # run antérieur à la reprise
+    second = rs.execute_run(mode="offline", topic="", workdir=rs.new_run_dir("offline"), parent=first.name,
+                            resume_from="evidence")
+    meta = rs.load_run(second).meta
+    assert meta["resume_from"] is None and "aucun point de reprise" in meta["resume_fallback"]
+    assert any(e.get("kind") == "tool" for e in rs.load_events(second))
+
+
 def test_dossiers_de_run_uniques(runs):
     assert rs.new_run_dir("offline") != rs.new_run_dir("offline")
 

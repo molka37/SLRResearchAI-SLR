@@ -24,6 +24,7 @@ pytest tests/pipeline/test_slr_pipeline.py::test_name -q   # a single test
 streamlit run app.py                 # main UI
 python run_slr.py --offline          # replays data/course_artifacts/, deterministic, no LLM/network
 python run_slr.py --live --topic "..." [--interactive] [--no-cache] [--no-llm-judge] ...
+python run_slr.py --live --topic "..." --resume-from screening [--resume-dir runs/<run>]  # reprise (défaut : sur place)
 
 python scripts/run_query_planning.py --mock      # query generation only, zero LLM calls
 python scripts/run_query_planning.py --live      # real Groq call(s): one in JSON mode (gpt-oss), capped by --max-calls
@@ -54,6 +55,15 @@ does not depend on `synthesis/`). To add a stage: new sub-package, wired in `pip
 - `pipeline/slr_pipeline.py`: `run_slr(SLRConfig, SLRComponents)` chains `*_stage` functions, writes one JSON
   artifact per stage, the report, exports and PRISMA diagram. A stage can halt the run (`halted_at`), e.g.
   screening cases with no human arbiter stay *pending* and never enter the synthesis.
+- `run_slr` loops over `STAGE_ORDER` (`pipeline/checkpoint.py`: framing → search → screening → documents →
+  evidence → synthesis); each `run_<stage>(run: RunState, sc: StageContext)` fills the typed `RunState` (no more
+  `ctx` dict; `build_slr_report(run, synthesis, evidence)` reads it) and returns a halt label or None.
+- Resume: after framing/search/screening/documents, `save_checkpoint` writes `artifacts/checkpoint.json` (what the
+  stage JSON artifacts lack + flow/log snapshot). `SLRConfig(resume_from=..., resume_dir=...)` reloads upstream
+  stages instead of recomputing them (same corpus; full texts already downloaded are reused via `source_*` copies);
+  `resume_problem` explains a refusal (no checkpoint, other topic/mode). The UI « Relancer » resumes the parent run
+  at `screening` (new screening decisions) or `evidence` (RAG decisions only) and falls back to a full run otherwise
+  (`ui_meta.json`: `resume_from`, `resume_fallback`).
 - `SLRComponents` holds everything that touches the outside world (LLM, tool registry, fetcher, arbiter,
   embeddings, judges). `pipeline/slr_components.py` builds two variants:
   `build_live_components(...)` (Groq, real APIs, PDFs) and `build_offline_components(artifact_dir)`

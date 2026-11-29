@@ -2,6 +2,7 @@
 
     python run_slr.py --offline                      # rejoue les artefacts du cours
     python run_slr.py --live --topic "Mon sujet"     # LLM + API + PDF réels (.env)
+    python run_slr.py --live --topic "Mon sujet" --resume-from screening   # reprend runs/latest au screening
 """
 
 import argparse
@@ -9,6 +10,7 @@ import shutil
 from pathlib import Path
 
 from slrresearch.pipeline.slr_components import build_live_components, build_offline_components
+from slrresearch.pipeline.checkpoint import RESUMABLE_STAGES, ResumeError
 from slrresearch.pipeline.slr_pipeline import SLRConfig, run_slr
 
 ROOT = Path(__file__).parent
@@ -32,6 +34,10 @@ def parse_args():
     parser.add_argument("--no-cache", action="store_true", help="live : désactive le cache disque des réponses LLM")
     parser.add_argument("--no-dense", action="store_true", help="live : RAG sans embeddings denses (BM25 seul)")
     parser.add_argument("--no-rerank", action="store_true", help="live : sans reranking cross-encoder (gagne ~2 s de CPU par paire notée)")
+    parser.add_argument("--resume-from", choices=RESUMABLE_STAGES,
+                        help="reprend un run à cette étape : l'amont est rechargé (même corpus, textes déjà obtenus)")
+    parser.add_argument("--resume-dir", type=Path, default=None,
+                        help="run à reprendre (défaut : --workdir, repris sur place)")
     parser.add_argument("--cache-dir", type=Path, default=ROOT / ".cache" / "llm", help="live : dossier du cache LLM")
     return parser.parse_args()
 
@@ -56,9 +62,15 @@ def main():
         kwargs["include_terms"] = set(args.include_terms)
     if args.exclude_terms is not None:
         kwargs["exclude_terms"] = set(args.exclude_terms)
-    if args.workdir.exists():
+    if args.resume_from:
+        kwargs.update(resume_from=args.resume_from, resume_dir=args.resume_dir)
+    in_place = args.resume_from and (args.resume_dir is None or args.resume_dir.resolve() == args.workdir.resolve())
+    if args.workdir.exists() and not in_place:  # une reprise sur place garde l'amont du run
         shutil.rmtree(args.workdir)
-    result = run_slr(SLRConfig(topic=args.topic, workdir=args.workdir, **kwargs), components)
+    try:
+        result = run_slr(SLRConfig(topic=args.topic, workdir=args.workdir, **kwargs), components)
+    except ResumeError as exc:
+        raise SystemExit(str(exc)) from None
 
     print(f"Statut : {result.status}" + (f" (arrêt : {result.halted_at})" if result.halted_at else ""))
     for stage in result.stages:

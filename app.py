@@ -321,6 +321,8 @@ def results_header(run: rs.RunData) -> None:
         chips.append((prov["run_at"].replace("T", " ")[:16] + " UTC", ""))
     if run.meta.get("parent"):
         chips.append(("Relancée avec validation humaine", "warn"))
+        if stage := run.meta.get("resume_from"):
+            chips.append((f"Reprise à l'étape {rs.STAGE_LABELS.get(stage, stage)}", ""))
     hero("Revue de littérature", run.topic, chips=chips)
 
 
@@ -454,12 +456,14 @@ def tab_screening(run: rs.RunData) -> None:
 def relaunch(run: rs.RunData) -> None:
     """Relance l'analyse avec toutes les décisions humaines en attente (sélection des études et preuves)."""
     options = run.meta.get("options", {})
+    # Nouvelles décisions de sélection : on reprend au screening (même corpus) ; sinon seulement aux preuves.
+    resume_from = "screening" if st.session_state.get("human_draft") else "evidence"
     merged = {**run.human_decisions, **st.session_state.get("human_draft", {})}
     evidence = list(st.session_state.get("evidence_draft", {}).values())
     st.session_state["human_draft"] = {}
     st.session_state["evidence_draft"] = {}
     start(dict(
-        mode=run.mode, topic=run.topic, human_decisions=merged, evidence_decisions=evidence, parent=run.path.name,
+        mode=run.mode, topic=run.topic, human_decisions=merged, evidence_decisions=evidence, parent=run.path.name, resume_from=resume_from,
         include_terms=options.get("include_terms"), exclude_terms=options.get("exclude_terms"),
         llm_screening=options.get("llm_screening", True), llm_planner=options.get("llm_planner", True),
         llm_judge=options.get("llm_judge", True), derive_concepts=options.get("derive_concepts", True),
