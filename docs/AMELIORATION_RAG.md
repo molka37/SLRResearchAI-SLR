@@ -101,3 +101,114 @@ sur les documents et RQ (en français) du run. Les résultats sont conservés da
 - Facettes génériques (`default_facet_provider`) dans le banc ; en live elles viennent du LLM.
 - Les embeddings restent le hachage lexical : le lot 2 (embeddings denses multilingues, recherche hybride,
   reranking) se mesurera sur le même banc.
+
+# Lot 2 : recherche sémantique (embeddings denses, hybride, reranking, diversité)
+
+## Choix techniques
+
+- **Modèles locaux, déjà en cache** (aucun téléchargement pendant un run ; `SLR_ALLOW_MODEL_DOWNLOAD=1` l'autorise) :
+  `paraphrase-multilingual-mpnet-base-v2` (embeddings, 768 dimensions, multilingue) et `BAAI/bge-reranker-v2-m3`
+  (cross-encoder multilingue). Dépendance optionnelle : `pip install -r requirements-dense.txt` (torch CPU).
+  Sans elle, ou sans modèle en cache, la chaîne revient seule au BM25 (message dans la console).
+- **Pas de base vectorielle (Chroma, Qdrant).** La recherche se fait document par document (quelques dizaines
+  de chunks) : un cosinus exact en mémoire prend quelques millisecondes et ne perd rien, contrairement à une
+  recherche approchée. Les vecteurs et les scores du reranker sont gardés dans un cache SQLite
+  (`core/vector_cache.py`, `.cache/embeddings/`) : un texte n'est encodé qu'une fois, tous runs confondus.
+- `core/embeddings.py` (`DenseEmbeddings`, `build_dense_embeddings`), `core/reranker.py`, et dans
+  `rag/retrieval.py` : `RetrievalConfig` + `configured_retrieve` (classements BM25 et denses → RRF × poids
+  de section → reranking → MMR). Injecté par `SLRComponents.retrieval` et `SLRComponents.evidence_memory`.
+
+## Banc renforcé
+
+Le banc du lot 1 était saturé (1,0 partout) : il ne pouvait pas montrer l'apport du lot 2. Ajouts :
+- **10 questions-sondes** (`probes` dans `benchmark.json`) sur les 2 textes intégraux (36 et 67 chunks), en
+  FR et en EN, posées telles quelles, SANS les termes anglais du plan : elles mesurent la recherche par le sens ;
+- **mesures du classement** : réponse au rang 1, dans le top 3 (ce qui entre dans le contexte), MRR, sur tous
+  les chunks du document ; **temps de calcul** ; la configuration est enregistrée avec chaque mesure.
+
+## Étapes et effet mesuré (`docs/RAG_METRIQUES.md`, étapes 7 à 14)
+
+| Étape | RQ trouvées FR / EN | Sondes trouvées FR / EN | Sondes top 3 FR / EN | Sondes rang 1 FR / EN |
+|---|---:|---:|---:|---:|
+| 7. Référence (config. du lot 1) | 1,0 / 1,0 | 0,6 / 0,5 | 0,5 / 0,5 | 0,2 / 0,4 |
+| 8. Embeddings denses (2e recherche) | 0,89 / 0,89 | 0,6 / 0,5 | 0,5 / 0,5 | 0,2 / 0,4 |
+| 9. Hybride BM25 + dense (RRF) | 0,89 / 0,89 | 0,6 / 0,5 | 0,6 / 0,5 | 0,3 / 0,5 |
+| 10. Poids de section adouci (0,25) | 0,89 / 0,89 | 0,9 / 0,8 | 0,9 / 0,8 | 0,3 / 0,6 |
+| 11. Mémoire de l'agent : 6 chunks | 0,89 / **1,0** | 0,9 / 0,8 | 0,9 / 0,8 | 0,3 / 0,6 |
+| 12. Diversité MMR (λ = 0,7) | 0,89 / 1,0 | **1,0 / 0,9** | 0,9 / 0,8 | 0,3 / 0,6 |
+| 13. + reranking (optionnel) | 0,89 / 0,89 | 1,0 / 0,9 | **1,0 / 0,9** | **0,9 / 0,7** |
+| Repli sans modèle (BM25, sections 0,25, mémoire 6) | **1,0 / 1,0** | 0,7 / 0,9 | 0,6 / 0,9 | 0,3 / 0,8 |
+| 14. **Configuration live** (= 12) | 0,89 / 1,0 | 1,0 / 0,9 | 0,9 / 0,8 | 0,3 / 0,6 |
+
+Ce que ces mesures ont appris :
+- **Défaut du lot 1 corrigé (étape 10)** : le poids de section multipliait des scores RRF très resserrés
+  (1/61 au rang 1, 1/80 au rang 20) par 0,75 à 1,3 : il écrasait le classement. À force 0,25, les sondes
+  passent de 0,5 à 0,9 (FR) et 0,8 (EN). Corrigé aussi dans le repli sans modèle.
+- **Défaut révélé par le dense (étape 11)** : l'agent ne gardait que 4 chunks ; la 2e recherche, aux scores
+  normalisés à 1, évinçait la réponse classée 3e par la 1re. 6 chunks : ~15 % de contexte en plus (2 230 → 2 676 caractères).
+- **Le dense aide surtout le français** : seul, il bat BM25 pour une question française sur un texte anglais,
+  mais reste derrière BM25 en anglais (le repli sans modèle est même le meilleur en anglais : top 3 0,9, rang 1 0,8).
+- **Le reranking donne le meilleur classement** (rang 1 : 0,9 en FR) mais n'ajoute aucun couple trouvé et coûte
+  ~20 min de CPU pour le premier passage du banc (des minutes par run live, les textes étant nouveaux) :
+  il a ensuite été repris sur 5 candidats seulement (voir « Lot 2, suite »).
+- **Compromis assumé** : en hybride, un couple RQ en français est perdu (RQ2 × W7214516386 ; réponse au rang 6
+  au lieu de 3). Ses réponses annotées sont indirectes (limites des solveurs classiques). En échange, les sondes
+  françaises passent de 0,6 à 1,0.
+- Le modèle de phrases tronque à 128 tokens : un essai « meilleure phrase du chunk » (max-sim) est gardé pour
+  l'hybride ; encodé d'un bloc, le chunk n'était lu qu'à moitié.
+
+## Test réel (Groq) avec la configuration live du lot 2
+
+`data/rag_benchmark/live_checks/2026-11-29-lot2.json` (même run du 25/11, mêmes RQ françaises) : 7 preuves,
+dont 2 tirées des textes intégraux, 5 conformes aux annotations, **0 jugée hors sujet** par le juge de
+pertinence (2 au lot 1), 4 refus de sortie structurée sur 18 (8 au lot 1). Lecture honnête : les preuves sont
+proches de celles du lot 1 (les RQ de ce run profitaient déjà des termes anglais du plan) et les deux 2es phrases
+faibles sont les mêmes ; le « 0 hors sujet » tient aussi à la variabilité du juge. Le gain du lot 2 porte sur les
+questions sans termes du plan (sondes). Défaut corrigé grâce à ce test : un titre en capitales
+(« CONCLUSION AND OUTLOOK ») restait collé en tête de citation.
+
+## Coût
+
+- Premier encodage d'un run : chargement du modèle (~20 s) puis quelques secondes par article ; ensuite le cache.
+- Aucun appel LLM de plus. Contexte envoyé à l'extraction : ~+15 % (mémoire de 6 chunks).
+- Reranking (activé par défaut sur 5 candidats, voir plus bas) : ~100 s de CPU pour 18 couples (RQ, étude).
+
+## Lot 2, suite : lenteur du reranker et taille des chunks
+
+**Lenteur corrigée.** `configured_retrieve` notait `max(k, rerank_pool)` candidats : en live (k = 3 ou 6)
+c'était bien 12, mais le banc demande tout le document pour mesurer le classement, et le reranker notait
+alors jusqu'à 67 chunks par question (d'où ~20 min au premier passage). Il ne note plus jamais plus que
+`rerank_pool` candidats ; les suivants gardent l'ordre de la fusion. Le banc mesure maintenant, en cache froid
+(`--rerank-cold`, comme un run live dont les textes sont nouveaux), les paires notées et le temps du reranker.
+
+**Taille des chunks** (configuration live sans reranker, `--chunk-size`) :
+
+| Taille (car.) | RQ trouvées FR / EN | Sondes trouvées FR / EN | Sondes top 3 FR / EN | Contexte envoyé (car.) |
+|---:|---:|---:|---:|---:|
+| 800 | 0,89 / 0,89 | 0,8 / 0,9 | 0,7 / 0,9 | 2 461 |
+| 1 200 (lot 1) | 0,89 / 1,0 | 1,0 / 0,9 | 0,9 / 0,8 | 2 676 |
+| 1 600 | 1,0 / 1,0 | 0,7 / 0,9 | 0,6 / 0,9 | 3 519 |
+| **2 000 (live)** | **1,0 / 1,0** | 0,9 / 0,9 | **0,9 / 0,9** | 3 962 |
+| 2 400 | 1,0 / 1,0 | 0,9 / 0,9 | 0,9 / 0,9 | 3 977 |
+| 2 800 | 1,0 / 1,0 | 0,9 / 1,0 | 0,9 / 1,0 | 4 269 |
+
+2 000 caractères : le couple RQ français perdu en hybride est retrouvé, plus de réponses arrivent dans le
+contexte, et c'est un plateau au-delà. Un chunk de 2 000 caractères tient dans la fenêtre de 512 tokens du
+reranker (les plus grands seraient tronqués). Coût : ~330 tokens de plus par appel d'extraction.
+`LIVE_CHUNK_SIZE` (`slr_components.py`) ; le banc garde 1 200 par défaut pour rester comparable au lot 1.
+Le creux à 1 600 rappelle que le banc (19 couples) est sensible à un ou deux couples.
+
+**Nombre de candidats rerankés** (chunks de 2 000, cache froid, `--rerank-cold --rerank-pool N`) :
+
+| Candidats notés | RQ trouvées FR / EN | Sondes trouvées FR / EN | Sondes rang 1 FR / EN | Paires notées (preuves RQ, FR) | Temps reranker (preuves RQ, FR) |
+|---:|---:|---:|---:|---:|---:|
+| aucun | 1,0 / 1,0 | 0,9 / 0,9 | — | 0 | 0 s |
+| 3 | 1,0 / 1,0 | 0,9 / 0,9 | 0,8 / 0,8 | 42 | 81 s |
+| **5 (live)** | **1,0 / 1,0** | **1,0 / 1,0** | 0,9 / 0,8 | 51 | 100 s |
+| 8 | 1,0 / 1,0 | 1,0 / 1,0 | 0,8 / 0,8 | 69 | 108 s |
+
+5 candidats donnent le meilleur résultat ; 8 ou 12 ne font que coûter plus (la mesure à 12 a été arrêtée).
+Le reranking est donc **activé par défaut en live sur 5 candidats** (`LIVE_RERANK_POOL`), `--no-rerank` le
+coupe, et sans modèle local la chaîne s'en passe. Coût mesuré : ~2 s de CPU par paire notée, ~100 s pour les
+18 couples (RQ, étude) d'un run comme celui du 25/11 ; il croît avec le nombre d'études retenues (le cache évite
+de renoter un même passage). Sur ce CPU, c'est le poste le plus lent de l'étape de preuves.

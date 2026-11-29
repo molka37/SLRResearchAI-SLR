@@ -30,6 +30,8 @@ def parse_args():
     parser.add_argument("--no-llm-planner", action="store_true", help="live : planner déterministe")
     parser.add_argument("--no-llm-judge", action="store_true", help="live : TD08 sans juge LLM (règles seules)")
     parser.add_argument("--no-cache", action="store_true", help="live : désactive le cache disque des réponses LLM")
+    parser.add_argument("--no-dense", action="store_true", help="live : RAG sans embeddings denses (BM25 seul)")
+    parser.add_argument("--no-rerank", action="store_true", help="live : sans reranking cross-encoder (gagne ~2 s de CPU par paire notée)")
     parser.add_argument("--cache-dir", type=Path, default=ROOT / ".cache" / "llm", help="live : dossier du cache LLM")
     return parser.parse_args()
 
@@ -46,6 +48,8 @@ def main():
             derive_concepts=not args.course_queries,
             llm_judge=not args.no_llm_judge,
             cache_dir=None if args.no_cache else args.cache_dir,
+            dense_retrieval=not args.no_dense,
+            rerank=not args.no_rerank,
         )
     kwargs = {}
     if args.include_terms is not None:

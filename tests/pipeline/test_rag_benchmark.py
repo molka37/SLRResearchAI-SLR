@@ -47,3 +47,13 @@ def test_historique_et_rapport(tmp_path, metrics):
     report = rb.render_report(entries)
     assert [e["label"] for e in entries] == ["essai", "essai 2"]
     assert "| essai " in report and "Couples trouvés (FR)" in report
+
+
+def test_repli_sans_modele_du_lot_2(bench):
+    """Configuration live sans modèle dense (hachage) : poids de section adouci et mémoire de 6 chunks.
+    Elle ne doit perdre aucun couple RQ et garder le gain mesuré sur les sondes anglaises (0,5 → 0,9)."""
+    metrics = rb.evaluate(bench, rb.build_setup(section_strength=0.25, memory_limit=6))
+    for language in ("fr", "en"):
+        assert metrics[language]["pair_hit_rate"] == 1.0, language
+    assert metrics["probes_en"]["rank_hit_at_3"] >= 0.9
+    assert metrics["probes_fr"]["rank_hit_at_3"] >= 0.6

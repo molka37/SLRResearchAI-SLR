@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from slrresearch.rag.agentic_rag import controlled_decider
-from slrresearch.core.config import Settings, build_embeddings, build_model, tune_for_planning
+from slrresearch.core.config import Settings, build_model, tune_for_planning
 from slrresearch.core.embeddings import HashingEmbeddings
 from slrresearch.core.cache import DiskCache
 from slrresearch.core.llm import JsonFallbackModel
@@ -120,6 +120,34 @@ def build_offline_components(artifact_dir: Path) -> SLRComponents:
     )
 
 
+# Lot 2 (mesuré dans docs/RAG_METRIQUES.md) : hybride BM25 + dense, MMR, poids de section adouci,
+# mémoire de 6 chunks, chunks de 2 000 caractères, reranking bge-reranker-v2-m3 sur les 5 meilleurs candidats
+# (sondes 0,9 → 1,0 ; ~2 s de CPU par paire notée, ~100 s pour 18 couples (RQ, étude) ; --no-rerank le coupe).
+LIVE_SECTION_STRENGTH = 0.25
+LIVE_EVIDENCE_MEMORY = 6
+LIVE_MMR_LAMBDA = 0.7
+# Chunks de 2 000 caractères (1 200 au lot 1) : meilleur résultat mesuré (RQ 1,0 / 1,0, sondes 0,9 / 0,9 en top 3),
+# plateau au-delà, et la fenêtre de 512 tokens du reranker est respectée. ~330 tokens de plus par extraction.
+LIVE_CHUNK_SIZE = 2000
+# 5 candidats notés : même résultat que 8 ou 12, moins de paires (51 contre 69 en cache froid) ; 3 perd les sondes.
+LIVE_RERANK_POOL = 5
+EMBEDDINGS_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "embeddings"
+
+
+def build_live_retrieval(dense: bool = True, rerank: bool = True, cache_dir: Path | None = EMBEDDINGS_CACHE_DIR):
+    """(embeddings, RetrievalConfig) du live. Sans modèle dense local : BM25 seul (hachage), sans MMR."""
+    from slrresearch.core.embeddings import build_dense_embeddings
+    from slrresearch.core.reranker import build_reranker
+    from slrresearch.rag.retrieval import RetrievalConfig
+
+    embeddings = build_dense_embeddings(cache_dir=cache_dir) if dense else HashingEmbeddings(dim=2048, bigrams=True)
+    is_dense = bool(getattr(embeddings, "dense", False))
+    reranker = build_reranker(cache_dir=cache_dir) if rerank else None
+    config = RetrievalConfig(hybrid=is_dense, reranker=reranker, rerank_pool=LIVE_RERANK_POOL,
+                             mmr_lambda=LIVE_MMR_LAMBDA if is_dense else None, section_strength=LIVE_SECTION_STRENGTH)
+    return embeddings, config
+
+
 def build_live_components(
     settings: Settings | None = None,
     *,
@@ -130,8 +158,11 @@ def build_live_components(
     extractor_mode: str = "sentence",
     llm_judge: bool = True,
     cache_dir: Path | None = None,
+    dense_retrieval: bool = True,
+    rerank: bool = True,
 ) -> SLRComponents:
     settings = settings or Settings()
+    embeddings, retrieval = build_live_retrieval(dense_retrieval, rerank)
     cache = DiskCache(cache_dir) if cache_dir else None
     model = JsonFallbackModel(build_model(settings), cache=cache)
     query_model = JsonFallbackModel(tune_for_planning(build_model(settings), settings.groq_model), cache=cache)
@@ -145,7 +176,10 @@ def build_live_components(
         query_model=query_model,
         registry=build_real_registry(),
         decide_factory=sequential_policy,  # chaque moteur une fois : le LLM boucle sur OpenAlex (9×) sans jamais appeler Crossref/S2
-        embeddings=build_embeddings(settings),
+        embeddings=embeddings,
+        retrieval=retrieval,
+        evidence_memory=LIVE_EVIDENCE_MEMORY,
+        chunk_size=LIVE_CHUNK_SIZE,
         extractor=grounded_extractor(extractor),
         fetcher=http_pdf_fetcher,
         arbiter=console_arbiter if interactive else pending_arbiter,

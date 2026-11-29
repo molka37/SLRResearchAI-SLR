@@ -1,0 +1,226 @@
+{
+ "config": {
+  "embeddings": "sentence-transformers/paraphrase-multilingual-mpnet-base-v2",
+  "retrieval": "hybride+mmr0.7+sections×0.25",
+  "evidence_memory": 6
+ },
+ "before": {
+  "evidence": 4,
+  "fulltext_evidence": 0,
+  "pairs_with_evidence": 4,
+  "gold_pairs_answered": 4,
+  "evidence_matching_gold": 2,
+  "judged_off_topic": 2,
+  "rqs_covered": 3
+ },
+ "after": {
+  "evidence": 7,
+  "fulltext_evidence": 2,
+  "pairs_with_evidence": 4,
+  "gold_pairs_answered": 4,
+  "evidence_matching_gold": 5,
+  "judged_off_topic": 0,
+  "rqs_covered": 2
+ },
+ "after_rejected": [
+  {
+   "rq_id": "RQ1",
+   "paper_id": "W4400101673",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ1",
+   "paper_id": "W7214516386",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ1",
+   "paper_id": "W7203924579",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ1",
+   "paper_id": "W4414054255",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ1",
+   "paper_id": "W4404030263",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ1",
+   "paper_id": "W4417455619",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ2",
+   "paper_id": "W7214516386",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ2",
+   "paper_id": "W7203924579",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ2",
+   "paper_id": "W4414054255",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ3",
+   "paper_id": "W4400101673",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ3",
+   "paper_id": "W7214516386",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ3",
+   "paper_id": "W7203924579",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ3",
+   "paper_id": "W4414054255",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  },
+  {
+   "rq_id": "RQ3",
+   "paper_id": "W4404030263",
+   "status": "duplicate",
+   "reason": "Phrase déjà retenue pour RQ2 ; une autre preuve est disponible."
+  },
+  {
+   "rq_id": "RQ3",
+   "paper_id": "W4417455619",
+   "status": "no_evidence",
+   "reason": "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle)."
+  }
+ ],
+ "after_items": [
+  {
+   "id": "E1",
+   "rq": "RQ2",
+   "paper": "W4400101673",
+   "source": "fulltext",
+   "page": 8,
+   "gold": true,
+   "off_topic": null,
+   "quote": "CONCLUSION AND OUTLOOK In summary, this investigation highlights a maintenance chatbot's significant efficiency over traditional systems in minimizing Mean Time to Repair (MTTR), thereby boosting operational efficiency and equipment effectiveness in manufacturing.",
+   "finding": "En résumé, cette enquête met en évidence l'efficacité significative d'un chatbot de maintenance par rapport aux systèmes traditionnels pour réduire le temps moyen de réparation (MTTR), améliorant ainsi l'efficacité opérationnelle et l'efficacité des équipements dans la fabrication."
+  },
+  {
+   "id": "E2",
+   "rq": "RQ2",
+   "paper": "W4400101673",
+   "source": "fulltext",
+   "page": 8,
+   "gold": true,
+   "off_topic": null,
+   "quote": "Leveraging advanced NLP and machine learning, the chatbot surpasses conventional systems by integrating ERP data and identifying relationships for enhanced maintenance insights , significantly reducing cognitive load and stress.",
+   "finding": "En exploitant le NLP avancé et l'apprentissage automatique, le chatbot dépasse les systèmes conventionnels en intégrant les données ERP et en identifiant les relations pour des insights de maintenance améliorés, réduisant considérablement la charge cognitive et le stress."
+  },
+  {
+   "id": "E3",
+   "rq": "RQ2",
+   "paper": "W4404030263",
+   "source": "abstract",
+   "page": 1,
+   "gold": true,
+   "off_topic": null,
+   "quote": "The data gathered from this experiment affirm that this method is most efficient in enhancing maintenance plans and reducing downtime to achieve optimum dependability and effectiveness of ESP operations.",
+   "finding": "Les données recueillies dans cette expérience confirment que cette méthode est la plus efficace pour améliorer les plans de maintenance et réduire les temps d'arrêt afin d'atteindre une fiabilité et une efficacité optimales des opérations des ESP."
+  },
+  {
+   "id": "E4",
+   "rq": "RQ2",
+   "paper": "W4404030263",
+   "source": "abstract",
+   "page": 1,
+   "gold": false,
+   "off_topic": null,
+   "quote": "The proposed architecture of PHM involves the incorporation of Generative AI for enhancing the time of operation of the ESPs in industrial applications and presents significant opportunities for preventive maintenance.",
+   "finding": "L'architecture proposée de PHM implique l'incorporation de l'IA générative pour améliorer le temps d'exploitation des ESP dans les applications industrielles et présente des opportunités significatives pour la maintenance préventive."
+  },
+  {
+   "id": "E5",
+   "rq": "RQ2",
+   "paper": "W4417455619",
+   "source": "abstract",
+   "page": 1,
+   "gold": true,
+   "off_topic": null,
+   "quote": "Experimental evaluations reveal that, in comparison to direct outputs from LLMs, the method reduces maintenance costs by 8.6%, with an average deviation rate of 8.2% from the optimal cost.",
+   "finding": "Réduit les coûts de maintenance de 8,6 % par rapport aux sorties directes des LLMs, avec un écart moyen de 8,2 % par rapport au coût optimal."
+  },
+  {
+   "id": "E6",
+   "rq": "RQ2",
+   "paper": "W4417455619",
+   "source": "abstract",
+   "page": 1,
+   "gold": false,
+   "off_topic": null,
+   "quote": "It ensures solution robustness, eliminates the risk of omissions or redundant repairs, and maintains consistency in output format.",
+   "finding": "Assure la robustesse des solutions, élimine le risque d'omissions ou de réparations redondantes, et maintient la cohérence du format de sortie."
+  },
+  {
+   "id": "E7",
+   "rq": "RQ3",
+   "paper": "W4404030263",
+   "source": "abstract",
+   "page": 1,
+   "gold": true,
+   "off_topic": null,
+   "quote": "Thanks to the use of synthetic data for constructing machine learning models, it becomes possible to predict the conditions in which the ESP function will start degrading and could potentially find the root cause before it becomes an issue.",
+   "finding": "Grâce à l'utilisation de données synthétiques pour construire des modèles d'apprentissage automatique, il devient possible de prédire les conditions dans lesquelles la fonction ESP commencera à se détériorer et pourrait potentiellement identifier la cause première avant qu'elle ne devienne un problème."
+  }
+ ],
+ "before_items": [
+  {
+   "rq": "RQ1",
+   "paper": "W4404030263",
+   "gold": false,
+   "off_topic": "ne répond pas à la RQ",
+   "quote": "The data gathered from this experiment affirm that this method is most efficient in enhancing maintenance plans and reducing downtime to achieve optimum dependa"
+  },
+  {
+   "rq": "RQ2",
+   "paper": "W4404030263",
+   "gold": true,
+   "off_topic": null,
+   "quote": "The data gathered from this experiment affirm that this method is most efficient in enhancing maintenance plans and reducing downtime to achieve optimum dependa"
+  },
+  {
+   "rq": "RQ2",
+   "paper": "W4417455619",
+   "gold": true,
+   "off_topic": null,
+   "quote": "Experimental evaluations reveal that, in comparison to direct outputs from LLMs, the method reduces maintenance costs by 8.6%, with an average deviation rate of"
+  },
+  {
+   "rq": "RQ3",
+   "paper": "W4404030263",
+   "gold": false,
+   "off_topic": "ne traite pas de la génération de données de panne synthétiques",
+   "quote": "The data gathered from this experiment affirm that this method is most efficient in enhancing maintenance plans and reducing downtime to achieve optimum dependa"
+  }
+ ]
+}

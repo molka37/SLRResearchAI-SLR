@@ -48,6 +48,12 @@ _LEADING_CALLS = re.compile(r"^(?:[\d\s,;–\-]*\d[\d\s,;–\-]*)\s+(?=[A-Z])")
 _LEADING_HEADING = re.compile(
     r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:Introduction|Background|Methods?|Materials and methods|Results|Discussion|Conclusions?|Limitations)\s+(?=[A-Z])"
 )
+# Titre en CAPITALES collé à la phrase (« CONCLUSION AND OUTLOOK In summary… », vu en live le 29/11/2026) :
+# au moins deux lettres majuscules par mot, suivi d'un mot à majuscule initiale puis minuscule.
+_LEADING_CAPS_HEADING = re.compile(
+    r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:INTRODUCTION|BACKGROUND|METHODOLOGY|METHODS?|RESULTS|DISCUSSION|CONCLUSIONS?|LIMITATIONS"
+    r"|EVALUATION|USE-CASE|CASE STUDY)(?:\s+(?:AND|&)\s+[A-Z]{2,}(?:\s+[A-Z]{2,})*)?\s+(?=[A-Z][a-z])"
+)
 
 
 class SentencePick(BaseModel):
@@ -115,7 +121,7 @@ def trim_noise(sentence: str) -> str:
     previous = None
     while previous != sentence:
         previous = sentence
-        sentence = _LEADING_HEADING.sub("", _LEADING_CALLS.sub("", sentence)).strip()
+        sentence = _LEADING_CAPS_HEADING.sub("", _LEADING_HEADING.sub("", _LEADING_CALLS.sub("", sentence))).strip()
     return sentence
 
 

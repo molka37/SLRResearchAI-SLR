@@ -165,5 +165,137 @@
     "Additional validation using smaller LLMs yields an average deviation rate of 12.4%"
    ]
   }
- ]
+ ],
+ "probes": [
+  {
+   "rq_id": "P1",
+   "fr": "Quel modèle de langage et quel framework conversationnel le système utilise-t-il ?",
+   "en": "Which large language model and conversational framework does the system use?"
+  },
+  {
+   "rq_id": "P2",
+   "fr": "Comment les anomalies sont-elles détectées dans les données des capteurs ?",
+   "en": "How are anomalies detected in the sensor data?"
+  },
+  {
+   "rq_id": "P3",
+   "fr": "Quelles obligations de transparence le règlement européen sur l'IA impose-t-il aux chatbots ?",
+   "en": "What transparency obligations does the EU AI Act impose on chatbots?"
+  },
+  {
+   "rq_id": "P4",
+   "fr": "Sur quel cas d'usage industriel le chatbot a-t-il été appliqué ?",
+   "en": "In which industrial use case was the chatbot applied?"
+  },
+  {
+   "rq_id": "P5",
+   "fr": "Quelle part des réponses des agents était satisfaisante lors de l'évaluation ?",
+   "en": "What share of the agents' responses was satisfactory in the evaluation?"
+  },
+  {
+   "rq_id": "P6",
+   "fr": "Combien de niveaux d'autonomie le cadre propose-t-il, et lesquels ?",
+   "en": "How many autonomy tiers does the framework define, and which ones?"
+  },
+  {
+   "rq_id": "P7",
+   "fr": "Quelles bases de données bibliographiques ont été interrogées ?",
+   "en": "Which bibliographic databases were searched?"
+  },
+  {
+   "rq_id": "P8",
+   "fr": "Quelle responsabilité reste toujours humaine, même au niveau le plus autonome ?",
+   "en": "Which responsibility always remains human, even at the most autonomous tier?"
+  },
+  {
+   "rq_id": "P9",
+   "fr": "Quelles limites de leur étude les auteurs reconnaissent-ils ?",
+   "en": "What limitations of their study do the authors acknowledge?"
+  },
+  {
+   "rq_id": "P10",
+   "fr": "Comment le premier niveau doit-il être évalué avant d'être déployé auprès des planificateurs ?",
+   "en": "How should the first tier be evaluated before planner-facing deployment?"
+  }
+ ],
+ "probe_gold": [
+  {
+   "rq_id": "P1",
+   "paper_id": "W4400101673",
+   "fragments": [
+    "The System Definition , powered by the Llama-2-70b-model",
+    "utilizing the Rasa conversational AI framework"
+   ]
+  },
+  {
+   "rq_id": "P2",
+   "paper_id": "W4400101673",
+   "fragments": [
+    "as well as an Isolation Forest algorithm for anomaly detection",
+    "It uses advanced algorithms such as anomaly detection to suggest specific actions"
+   ]
+  },
+  {
+   "rq_id": "P3",
+   "paper_id": "W4400101673",
+   "fragments": [
+    "The EU AI Act mandates that users are explicitly informed when they are interacting with AI systems",
+    "AI systems engaging in human interaction must inform users of their non -human nature"
+   ]
+  },
+  {
+   "rq_id": "P4",
+   "paper_id": "W4400101673",
+   "fragments": [
+    "The use case discusses a maintenance workflow in the railway industry, utilizing a chatbot for maintaining a cooling system",
+    "illustrated through its application in maintenance of railway cooling systems"
+   ]
+  },
+  {
+   "rq_id": "P5",
+   "paper_id": "W4400101673",
+   "fragments": [
+    "the response was satisfactory in 83% of all case"
+   ]
+  },
+  {
+   "rq_id": "P6",
+   "paper_id": "W7214516386",
+   "fragments": [
+    "across three tiers: assistive, supervised and boundedautonomous",
+    "three tiers of autonomy are distinguished"
+   ]
+  },
+  {
+   "rq_id": "P7",
+   "paper_id": "W7214516386",
+   "fragments": [
+    "targeted searches of Scopus, Web of Science, IEEE Xplore and Google Scholar"
+   ]
+  },
+  {
+   "rq_id": "P8",
+   "paper_id": "W7214516386",
+   "fragments": [
+    "bounded autonomy does not extend to airworthiness release: mandatory sign-off remains a human responsibility",
+    "licensed or certifying personnel retain airworthiness release authority"
+   ]
+  },
+  {
+   "rq_id": "P9",
+   "paper_id": "W7214516386",
+   "fragments": [
+    "The synthesis is selective rather than exhaustive, and the framework remains conceptual",
+    "is a worked illustrative scenario rather than an empirical case study"
+   ]
+  },
+  {
+   "rq_id": "P10",
+   "paper_id": "W7214516386",
+   "fragments": [
+    "T1 should initially be evaluated using historical schedules in a sandbox or shadow-mode environment"
+   ]
+  }
+ ],
+ "probes_description": "Questions-sondes sur les 2 textes intégraux, sans termes de plan de requêtes : mesurent le classement d'une question FR ou EN posée telle quelle (lot 2). Mesurées à part des RQ."
 }

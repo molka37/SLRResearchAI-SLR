@@ -1,0 +1,6 @@
+# Lot 2 du RAG (optionnel) : embeddings denses multilingues et reranking cross-encoder, en local (CPU).
+# Installe torch (~200 Mo). Sans ces paquets, la chaîne revient au hachage lexical, sans reranking.
+# Modèles attendus dans le cache Hugging Face (jamais téléchargés en silence ; SLR_ALLOW_MODEL_DOWNLOAD=1 l'autorise) :
+#   sentence-transformers/paraphrase-multilingual-mpnet-base-v2, BAAI/bge-reranker-v2-m3
+-r requirements.txt
+sentence-transformers>=3,<6

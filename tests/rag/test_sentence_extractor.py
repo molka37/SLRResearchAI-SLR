@@ -97,6 +97,9 @@ def test_bruit_en_tete_de_phrase_retire():
     assert trim_noise("13 - 1 5 Errors also occur: eligible studies were excluded.") == "Errors also occur: eligible studies were excluded."
     assert trim_noise("5 Conclusions The use of LLMs is promising.") == "The use of LLMs is promising."
     assert trim_noise("Results were similar across datasets.") == "Results were similar across datasets."
+    assert trim_noise("CONCLUSION AND OUTLOOK In summary, the chatbot reduced MTTR.") == "In summary, the chatbot reduced MTTR."
+    assert trim_noise("RESULTS The model reached 0.91.") == "The model reached 0.91."
+    assert trim_noise("MTTR fell by 25% in the pilot.") == "MTTR fell by 25% in the pilot."
 
 
 def test_phrase_nettoyee_reste_verifiable():

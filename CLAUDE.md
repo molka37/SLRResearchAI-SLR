@@ -74,15 +74,22 @@ does not depend on `synthesis/`). To add a stage: new sub-package, wired in `pip
   On Windows `os.replace` is refused while another thread reads or replaces the file: keep cache file access
   behind `DiskCache._io_lock`.
   A text response that the caller cannot parse should be evicted with `JsonFallbackModel.forget(prompt)`.
-- Embeddings are an in-memory hashing implementation (`core/embeddings.py`) — retrieval is effectively
-  lexical. Every evidence quote is verified verbatim against its source before acceptance
+- Embeddings: live uses local dense multilingual embeddings (`core/embeddings.DenseEmbeddings`,
+  paraphrase-multilingual-mpnet, from the local Hugging Face cache, never downloaded during a run; optional
+  `requirements-dense.txt`) with an SQLite vector cache (`core/vector_cache.py`, `.cache/embeddings/`); without
+  the model it falls back to the in-memory hashing embeddings (lexical). No vector DB on purpose (per-document
+  exact search). Cross-encoder reranker `core/reranker.py`, on by default in live on the top 5 candidates only
+  (`LIVE_RERANK_POOL`; `--no-rerank` disables it; ~2 s CPU per scored pair). Live chunks are 2 000 characters (`LIVE_CHUNK_SIZE`). Every evidence quote is verified verbatim against its source before acceptance
   (`grounded_extractor`), so correctness does not depend on retrieval quality.
 - LLM screening runs in parallel (`screening_stage(..., max_workers=4)`); human arbitration stays sequential.
 
 ### RAG (`rag/`, wired in `slr_pipeline.evidence_stage`)
 
 - Chunks are windows of whole sentences (`rag/chunking.py`, ids `…_p3_s4`) carrying a detected `section`;
-  retrieval scores are weighted by section (`SECTION_WEIGHTS`).
+  retrieval scores are weighted by section (`SECTION_WEIGHTS`, softened by `RetrievalConfig.section_strength`:
+  live 0.25 — at full strength it overrode the RRF ranking).
+- `RetrievalConfig` (`rag/retrieval.py`, `SLRComponents.retrieval`): hybrid BM25 + dense RRF, reranker, MMR.
+  Live config in `slr_components.build_live_retrieval` (hybrid + MMR 0.7 + rerank@5, `evidence_memory=6`).
 - Agent tools (`evidence_tools`): `lexical` = BM25 (`rag/retrieval.py`, FR+EN stopwords, accent folding, light
   stemming) over the RQ **plus** English queries from the query plan (`rq_retrieval_queries`) and facet hints,
   fused by RRF — RQs may be French or English; `semantic` = injected embeddings. Scores are normalised to [0, 1].
@@ -90,7 +97,9 @@ does not depend on `synthesis/`). To add a stage: new sub-package, wired in `pip
   proposals), cross-RQ duplicate rule (`extract_pair_evidence`), and a real `quality→rag` repair
   (`make_evidence_repairer` → `quality_stage(evidence_repairer=...)`).
 - **Measure every RAG change**: `python scripts/evaluate_rag.py --label "..."` (oracle replaces the LLM; benchmark
-  in `data/rag_benchmark/benchmark.json`, FR and EN questions); keep the history. Details: `docs/AMELIORATION_RAG.md`.
+  in `data/rag_benchmark/benchmark.json`, FR and EN questions plus 10 probe questions without plan terms; flags
+  `--embeddings dense --hybrid --rerank [--rerank-pool N --rerank-cold] --mmr --section-strength --memory --chunk-size` pick the config, recorded with each
+  entry); keep the history. Details: `docs/AMELIORATION_RAG.md`.
 
 ### Query planning (`protocol/query_planning/`)
 

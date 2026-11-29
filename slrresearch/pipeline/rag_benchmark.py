@@ -16,7 +16,8 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from slrresearch.pipeline.slr_pipeline import (
     default_facet_provider,
     document_chunks,
     evidence_stage,
+    evidence_tools,
     grounded_extractor,
     make_evidence_repairer,
     rq_retrieval_queries,
@@ -39,6 +41,7 @@ from slrresearch.protocol.query_planning import build_query_plan
 from slrresearch.protocol.query_planning.runner import DEFAULT_TOPIC, SavedResponseModel, load_decomposition
 from slrresearch.rag.agentic_rag import controlled_decider
 from slrresearch.rag.rag_artifacts import SourceDocument
+from slrresearch.rag.retrieval import RetrievalConfig
 from slrresearch.rag.rag_models import ProposedEvidence
 from slrresearch.rag.rag_pipeline import build_context, verify_evidence
 from slrresearch.rag.sentence_extractor import BLOCK, candidate_sentences, split_sentences
@@ -60,9 +63,14 @@ class Benchmark:
     documents: list[SourceDocument]
     sources: dict[str, str]  # paper_id -> fulltext | abstract
     gold: dict[tuple[str, str], list[str]]  # (rq_id, paper_id) -> fragments annotés
+    probes: list[dict] = field(default_factory=list)  # questions-sondes (lot 2), sans termes de plan
+    probe_gold: dict[tuple[str, str], list[str]] = field(default_factory=dict)
 
     def questions_in(self, language: str) -> list:
         return [SimpleNamespace(identifier=q["rq_id"], question=q[language]) for q in self.questions]
+
+    def probes_in(self, language: str) -> list:
+        return [SimpleNamespace(identifier=q["rq_id"], question=q[language]) for q in self.probes]
 
 
 def load_benchmark(path: Path = BENCHMARK_PATH) -> Benchmark:
@@ -74,6 +82,8 @@ def load_benchmark(path: Path = BENCHMARK_PATH) -> Benchmark:
         documents=documents,
         sources={d["paper_id"]: d["source"] for d in data["docs"]},
         gold={(g["rq_id"], g["paper_id"]): g["fragments"] for g in data["gold"]},
+        probes=data.get("probes", []),
+        probe_gold={(g["rq_id"], g["paper_id"]): g["fragments"] for g in data.get("probe_gold", [])},
     )
 
 
@@ -165,33 +175,141 @@ def _rate(numerator: float, denominator: float) -> float | None:
     return round(numerator / denominator, 3) if denominator else None
 
 
+class TimedReranker:
+    """Compte les paires (question, chunk) réellement notées par le cross-encoder et le temps passé."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.pairs = 0
+        self.seconds = 0.0
+
+    def __call__(self, query: str, texts: list[str]) -> list[float]:
+        started = time.perf_counter()
+        before = getattr(getattr(self.inner, "cache", None), "misses", None)
+        scores = self.inner(query, texts)
+        after = getattr(getattr(self.inner, "cache", None), "misses", None)
+        self.pairs += (after - before) if before is not None else len(texts)  # paires calculées (hors cache)
+        self.seconds += time.perf_counter() - started
+        return scores
+
+    def snapshot(self) -> tuple[int, float]:
+        return self.pairs, self.seconds
+
+
+@dataclass
+class Setup:
+    """Configuration évaluée : embeddings et stratégie de retrieval (lot 1 par défaut, déterministe et rapide)."""
+
+    embeddings: object = field(default_factory=build_local_embeddings)
+    retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
+    embeddings_label: str = "hachage"
+    memory_limit: int = 4  # chunks gardés par l'agent entre ses deux recherches (lot 1 : 4)
+    chunk_size: int = EVIDENCE_CHUNK_SIZE  # taille max d'un chunk (caractères)
+
+    @property
+    def label(self) -> str:
+        memory = "" if self.memory_limit == 4 else f" · mémoire {self.memory_limit}"
+        size = "" if self.chunk_size == EVIDENCE_CHUNK_SIZE else f" · chunks {self.chunk_size}"
+        return f"{self.embeddings_label} · {self.retrieval.label}{memory}{size}"
+
+
+def build_setup(embeddings: str = "hashing", hybrid: bool = False, rerank: bool = False, rerank_pool: int = 12,
+                mmr_lambda: float | None = None, cache_dir: Path | None = ROOT / ".cache" / "embeddings",
+                dense_queries: str = "question", section_strength: float = 1.0,
+                dense_sentence_level: bool = True, memory_limit: int = 4, rerank_cold: bool = False,
+                chunk_size: int | None = None) -> Setup:
+    """Setup nommé pour le script d'évaluation (les modèles denses viennent du cache Hugging Face local)."""
+    if embeddings == "dense":
+        from slrresearch.core.embeddings import DEFAULT_DENSE_MODEL, build_dense_embeddings
+        vectors, label = build_dense_embeddings(DEFAULT_DENSE_MODEL, cache_dir), DEFAULT_DENSE_MODEL.split("/")[-1]
+        if not getattr(vectors, "dense", False):
+            label = "hachage (modèle dense indisponible)"
+    else:
+        vectors, label = build_local_embeddings(), "hachage"
+    reranker = None
+    if rerank:
+        from slrresearch.core.reranker import DEFAULT_RERANKER_MODEL, build_reranker
+        # Cache froid : un dossier neuf, comme un run live dont les textes n'ont jamais été notés.
+        import tempfile
+        rerank_dir = Path(tempfile.mkdtemp(prefix="rerank-cold-")) if rerank_cold else cache_dir
+        built = build_reranker(DEFAULT_RERANKER_MODEL, rerank_dir)
+        reranker = TimedReranker(built) if built is not None else None
+    retrieval = RetrievalConfig(hybrid=hybrid, dense_queries=dense_queries, reranker=reranker, rerank_pool=rerank_pool,
+                                mmr_lambda=mmr_lambda, section_strength=section_strength,
+                                dense_sentence_level=dense_sentence_level)
+    return Setup(embeddings=vectors, retrieval=retrieval, embeddings_label=label, memory_limit=memory_limit,
+                 chunk_size=chunk_size or EVIDENCE_CHUNK_SIZE)
+
+
 def benchmark_query_plan(bench: Benchmark):
     return build_query_plan(SavedResponseModel(load_decomposition(QUERY_PLAN_DECOMPOSITION)), DEFAULT_TOPIC,
                             bench.questions_in("en"))
 
 
-def stage_options(bench: Benchmark, language: str) -> dict:
+def stage_options(bench: Benchmark, language: str, setup: Setup | None = None) -> dict:
     """Paramètres de `evidence_stage` identiques au mode live (hors LLM : décideur et facettes déterministes)."""
+    setup = setup or Setup()
     questions = bench.questions_in(language)
     return {
         "retrieval_queries": rq_retrieval_queries(questions, benchmark_query_plan(bench)),
-        "embeddings": build_local_embeddings(),
+        "embeddings": setup.embeddings,
+        "retrieval": setup.retrieval,
+        "memory_limit": setup.memory_limit,
         "facet_provider": default_facet_provider,
         "decider": controlled_decider,
         "abstract_only": {pid for pid, source in bench.sources.items() if source == "abstract"},
-        "chunk_size": EVIDENCE_CHUNK_SIZE,
+        "chunk_size": setup.chunk_size,
         "chunk_overlap": EVIDENCE_CHUNK_OVERLAP,
         "k": EVIDENCE_TOP_K,
         "max_evidence_per_pair": MAX_EVIDENCE_PER_PAIR,
     }
 
 
-def evaluate_language(bench: Benchmark, language: str) -> dict:
+def _ranking_diagnostics(bench: Benchmark, questions, options: dict, gold: dict | None = None) -> dict:
+    """Qualité du CLASSEMENT de la 1re recherche, indépendante du top-k : rang du premier chunk qui contient
+    une réponse annotée parmi TOUS les chunks du document (succès au rang 1, dans le top 3 = ce qui entre
+    dans le contexte, MRR)."""
+    by_id = {q.identifier: q for q in questions}
+    docs = {d.paper_id: d for d in bench.documents}
+    ranks = []
+    for (rq_id, paper_id), fragments in (bench.gold if gold is None else gold).items():
+        rq, chunks = by_id[rq_id], document_chunks(docs[paper_id], options["chunk_size"], options["chunk_overlap"])
+        facets = options["facet_provider"](rq_id, rq.question)
+        extra = [*options["retrieval_queries"].get(rq_id, []), *(f.query_hint for f in facets)]
+        tool = evidence_tools(options["embeddings"], extra, options["retrieval"], rerank_query=rq.question)["lexical"]
+        order = [r["chunk_id"] for r in tool(chunks, rq.question, len(chunks))]
+        keys = [match_key(f) for f in fragments]
+        gold_ids = {c.chunk_id for c in chunks if any(k in match_key(c.text) for k in keys)}
+        ranks.append(next((i for i, cid in enumerate(order, 1) if cid in gold_ids), None))
+    return {
+        "rank_hit_at_1": _rate(sum(r == 1 for r in ranks), len(ranks)),
+        "rank_hit_at_3": _rate(sum(r is not None and r <= 3 for r in ranks), len(ranks)),
+        "rank_mrr": _rate(sum(1 / r for r in ranks if r), len(ranks)),
+    }
+
+
+def _rerank_counter(options: dict):
+    reranker = options["retrieval"].reranker
+    return reranker if isinstance(reranker, TimedReranker) else None
+
+
+def _rerank_metrics(counter, start: tuple[int, float] | None) -> dict:
+    if counter is None or start is None:
+        return {}
+    pairs, seconds = counter.snapshot()
+    return {"rerank_pairs": pairs - start[0], "rerank_seconds": round(seconds - start[1], 1)}
+
+
+def evaluate_language(bench: Benchmark, language: str, setup: Setup | None = None) -> dict:
+    started = time.perf_counter()
     questions = bench.questions_in(language)
-    options = stage_options(bench, language)
+    options = stage_options(bench, language, setup)
+    counter = _rerank_counter(options)
+    rerank_start = counter.snapshot() if counter else None
     oracle = OracleExtractor(bench.gold, {q.question: q.identifier for q in questions},
                              max_picks=options["max_evidence_per_pair"])
     outcome = evidence_stage(bench.documents, questions, extractor=grounded_extractor(oracle), **options)
+    stage_rerank = _rerank_metrics(counter, rerank_start)  # coût de l'étape de preuves seule (≈ live)
 
     records = list(oracle.records)  # avant la réparation simulée, qui rappelle l'oracle
     gold_records = [r for r in records if (r["rq_id"], r["paper_id"]) in bench.gold]
@@ -201,8 +319,12 @@ def evaluate_language(bench: Benchmark, language: str) -> dict:
     for item in outcome.items:
         quotes.setdefault(match_key(item.text), set()).add(item.rq_id)
     repairs = _repair_diagnostics(bench, questions, outcome, oracle, options)
+    ranking_metrics = _ranking_diagnostics(bench, questions, options)
     return {
         **repairs,
+        **ranking_metrics,
+        **stage_rerank,
+        "seconds": round(time.perf_counter() - started, 1),
         "pairs_with_gold": len(bench.gold),
         "pair_hit_rate": _rate(sum(r["rank"] is not None for r in gold_records), len(bench.gold)),
         "pair_hit_rate_fulltext": _rate(sum(r["rank"] is not None for r in fulltext),
@@ -223,9 +345,10 @@ def _repair_diagnostics(bench: Benchmark, questions, outcome, oracle: OracleExtr
     """Réparation quality→rag simulée : chaque preuve est déclarée « non soutenue » ; la nouvelle recherche
     trouve-t-elle une AUTRE phrase-réponse ? Ne compte que les couples où une autre réponse annotée existe."""
     repair = make_evidence_repairer(
-        bench.documents, questions, outcome.items, embeddings=options["embeddings"],
+        bench.documents, questions, outcome.items, embeddings=options["embeddings"], retrieval=options["retrieval"],
         extractor=grounded_extractor(oracle), facets_by_rq=outcome.facets_by_rq, decider=options["decider"],
         retrieval_queries=options["retrieval_queries"], abstract_only=options["abstract_only"], k=options["k"],
+        memory_limit=options["memory_limit"],
         chunk_size=options["chunk_size"], chunk_overlap=options["chunk_overlap"],
     )
     attempts = found = 0
@@ -240,12 +363,52 @@ def _repair_diagnostics(bench: Benchmark, questions, outcome, oracle: OracleExtr
     return {"repair_attempts": attempts, "repair_success_rate": _rate(found, attempts)}
 
 
-def evaluate(bench: Benchmark | None = None) -> dict:
-    bench = bench or load_benchmark()
-    options = stage_options(bench, "en")
+def question_facet(rq_id: str, question: str) -> list:
+    """Facette des sondes = la question elle-même. Les facettes génériques du banc (vocabulaire du screening :
+    « recall precision accuracy ») seraient hors sujet ici ; en live, le LLM propose des facettes propres à la RQ."""
+    from slrresearch.rag.agentic_rag_models import EvidenceFacet
+    from slrresearch.rag.retrieval import analyze
+
+    words = sorted(set(analyze(question)), key=len, reverse=True) or ["question"]
+    return [EvidenceFacet(id=f"{rq_id.lower()}_q", label="Question", keywords=words[:3], query_hint=question)]
+
+
+def evaluate_probes(bench: Benchmark, language: str, setup: Setup | None = None) -> dict:
+    """Questions-sondes posées telles quelles (aucun terme de plan) sur les seuls textes intégraux annotés."""
+    started = time.perf_counter()
+    questions = bench.probes_in(language)
+    options = {**stage_options(bench, language, setup), "retrieval_queries": {}, "facet_provider": question_facet}
+    counter = _rerank_counter(options)
+    rerank_start = counter.snapshot() if counter else None
+    papers = {pid for _, pid in bench.probe_gold}
+    documents = [d for d in bench.documents if d.paper_id in papers]
+    oracle = OracleExtractor(bench.probe_gold, {q.question: q.identifier for q in questions},
+                             max_picks=options["max_evidence_per_pair"])
+    evidence_stage(documents, questions, extractor=grounded_extractor(oracle), **options)
+    stage_rerank = _rerank_metrics(counter, rerank_start)
+    records = [r for r in oracle.records if (r["rq_id"], r["paper_id"]) in bench.probe_gold]
+    fragments = sum(len(bench.probe_gold[(r["rq_id"], r["paper_id"])]) for r in records)
+    total = len(bench.probe_gold)
     return {
+        **_ranking_diagnostics(bench, questions, options, bench.probe_gold),
+        "pairs_with_gold": total,
+        "pair_hit_rate": _rate(sum(r["rank"] is not None for r in records), total),
+        "gold_in_context": _rate(sum(len(r["visible"]) for r in records), fragments),
+        "mrr": _rate(sum(1 / r["rank"] for r in records if r["rank"]), total),
+        **stage_rerank,
+        "seconds": round(time.perf_counter() - started, 1),
+    }
+
+
+def evaluate(bench: Benchmark | None = None, setup: Setup | None = None) -> dict:
+    bench = bench or load_benchmark()
+    setup = setup or Setup()
+    options = stage_options(bench, "en", setup)
+    return {
+        "config": setup.label,
         "documents": _document_diagnostics(bench, options["chunk_size"], options["chunk_overlap"]),
-        **{language: evaluate_language(bench, language) for language in LANGUAGES},
+        **{language: evaluate_language(bench, language, setup) for language in LANGUAGES},
+        **({f"probes_{language}": evaluate_probes(bench, language, setup) for language in LANGUAGES} if bench.probes else {}),
     }
 
 
@@ -278,6 +441,26 @@ def load_history(history: Path = HISTORY_PATH) -> list[dict]:
 
 
 COLUMNS = [
+    ("probes_fr", "rank_hit_at_1", "Sondes : rang 1 (FR)"),
+    ("probes_en", "rank_hit_at_1", "Sondes : rang 1 (EN)"),
+    ("probes_fr", "rank_hit_at_3", "Sondes : top 3 (FR)"),
+    ("probes_en", "rank_hit_at_3", "Sondes : top 3 (EN)"),
+    ("probes_fr", "rank_mrr", "Sondes : MRR chunks (FR)"),
+    ("probes_en", "rank_mrr", "Sondes : MRR chunks (EN)"),
+    ("probes_fr", "pair_hit_rate", "Sondes : trouvées (FR)"),
+    ("probes_en", "pair_hit_rate", "Sondes : trouvées (EN)"),
+    ("probes_fr", "seconds", "Sondes : temps FR (s)"),
+    ("fr", "rank_hit_at_1", "Réponse au rang 1 (FR)"),
+    ("en", "rank_hit_at_1", "Réponse au rang 1 (EN)"),
+    ("fr", "rank_hit_at_3", "Réponse dans le top 3 (FR)"),
+    ("en", "rank_hit_at_3", "Réponse dans le top 3 (EN)"),
+    ("fr", "rank_mrr", "MRR des chunks (FR)"),
+    ("en", "rank_mrr", "MRR des chunks (EN)"),
+    ("en", "seconds", "Temps du banc EN (s)"),
+    ("fr", "rerank_pairs", "Paires rerankées, preuves RQ (FR)"),
+    ("fr", "rerank_seconds", "Temps reranker, preuves RQ (FR, s)"),
+    ("probes_fr", "rerank_seconds", "Temps reranker, sondes (FR, s)"),
+    ("en", "avg_context_chars", "Contexte moyen (EN, car.)"),
     ("documents", "gold_complete_in_chunk", "Réponses entières dans un chunk"),
     ("documents", "gold_usable", "Réponses proposables au LLM"),
     ("documents", "near_quote_human_review_rate", "Citation presque exacte → relecture"),
@@ -322,6 +505,11 @@ def render_report(entries: list[dict]) -> str:
         "- **MRR** : moyenne de 1/rang de la première réponse parmi ces phrases (0 si absente).",
         "- **Réponses dans le contexte** : part des phrases annotées présentées au LLM.",
         "- **Réponses entières dans un chunk / proposables** : pertes dues au découpage, puis aux filtres de phrases.",
+        "- **Réponse au rang 1 / dans le top 3, MRR des chunks** (lot 2) : classement de la 1re recherche sur TOUS "
+        "les chunks du document, sans limite de top-k (le top 3 est ce qui entre dans le contexte).",
+        "- **Temps du banc** : secondes de calcul pour la langue (CPU, cache des vecteurs compris).",
+        "- **Sondes** (lot 2) : 10 questions sur les 2 textes intégraux (36 et 67 chunks), posées telles quelles en "
+        "FR ou en EN, sans les termes anglais du plan : elles mesurent la recherche « par le sens ».",
         "",
     ]
     for start in range(0, len(COLUMNS), 8):
@@ -331,7 +519,9 @@ def render_report(entries: list[dict]) -> str:
         for entry in entries:
             metrics = entry["metrics"]
             cells = [_cell(metrics.get(group, {}).get(key)) for group, key, _ in block]
-            lines.append(f"| {entry['label']} (`{entry['commit'] or '—'}`) | " + " | ".join(cells) + " |")
+            config = metrics.get("config")
+            name = f"{entry['label']} (`{entry['commit'] or '—'}`" + (f", {config})" if config else ")")
+            lines.append(f"| {name} | " + " | ".join(cells) + " |")
         lines.append("")
     return "\n".join(lines)
 

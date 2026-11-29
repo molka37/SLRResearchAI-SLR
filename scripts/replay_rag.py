@@ -48,6 +48,8 @@ outcome = evidence_stage(
     paper_urls={p.id: p.url for p in search.papers}, paper_years={p.id: p.year for p in search.papers},
     abstract_only={d.paper_id for d in abstracts}, k=components.top_k,
     retrieval_queries=rq_retrieval_queries(questions, query_plan), max_evidence_per_pair=components.evidence_per_pair,
+    retrieval=components.retrieval, memory_limit=components.evidence_memory,
+    chunk_size=components.chunk_size, chunk_overlap=components.chunk_overlap,
 )
 
 gold = {pair: [match_key(f) for f in fs] for pair, fs in bench.gold.items()}
@@ -83,6 +85,9 @@ def summary(items, off):
 
 
 report = {
+    "config": {"embeddings": getattr(components.embeddings, "model_name", "hachage"),
+               "retrieval": components.retrieval.label if components.retrieval else "bm25",
+               "evidence_memory": components.evidence_memory, "chunk_size": components.chunk_size},
     "before": summary(old_items, old_off), "after": summary(new_items, off_topic),
     "after_rejected": [{k: r[k] for k in ("rq_id", "paper_id", "status", "reason")} for r in outcome.rejected],
     "after_items": [{"id": e["id"], "rq": e["rq_id"], "paper": e["paper_id"], "source": e["source"], "page": e["page"],
@@ -93,4 +98,4 @@ report = {
 }
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
-print(json.dumps({"before": report["before"], "after": report["after"]}, ensure_ascii=False, indent=1))
+print(json.dumps({"config": report["config"], "before": report["before"], "after": report["after"]}, ensure_ascii=False, indent=1))

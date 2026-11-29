@@ -176,8 +176,9 @@ def test_composants_live_branchent_le_cache(tmp_path, monkeypatch):
     from slrresearch.pipeline import slr_components as sc
 
     monkeypatch.setattr(sc, "build_model", lambda settings: FakeModel())
-    monkeypatch.setattr(sc, "build_embeddings", lambda settings: object())
+    monkeypatch.setattr(sc, "build_live_retrieval", lambda dense=True, rerank=True: (object(), None))
     with_cache = sc.build_live_components(cache_dir=tmp_path / "llm")
     without = sc.build_live_components()
     assert isinstance(with_cache.model.cache, DiskCache)
+    assert with_cache.chunk_size == sc.LIVE_CHUNK_SIZE == 2000 and with_cache.evidence_memory == 6
     assert without.model.cache is None

@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field, field_validator
 from slrresearch.rag.agentic_rag import controlled_decider, evaluate_facets, run_adaptive_retrieval
 from slrresearch.rag.agentic_rag_models import AdaptiveRAGState, EvidenceFacet, RetrievalAction
 from slrresearch.rag.rag_models import ProposedEvidence
-from slrresearch.rag.retrieval import bm25_retrieve, embedding_retrieve
+from slrresearch.rag.retrieval import RetrievalConfig, configured_retrieve, embedding_retrieve
 from slrresearch.rag.sentence_extractor import split_sentences
 from slrresearch.screening.artifacts import PaperRecord as ArtifactPaper
 from slrresearch.screening.artifacts import SearchArtifact, SearchMetadata
@@ -873,21 +873,36 @@ def rq_retrieval_queries(questions, query_plan: QueryPlan | None = None, concept
     return queries
 
 
-def evidence_tools(embeddings, extra_queries: list[str] | None = None) -> dict:
+def evidence_tools(embeddings, extra_queries: list[str] | None = None, retrieval: RetrievalConfig | None = None,
+                   rerank_query: str | None = None) -> dict:
     """Outils de retrieval du RAG agentique (mêmes noms que le TD06, `lexical` et `semantic`).
 
-    - `lexical` : BM25 (mots vides FR/EN retirés, accents neutralisés, racinisation légère). La requête de
-      l'agent est complétée par `extra_queries` (termes anglais du plan, requêtes des facettes) et les
-      classements sont fusionnés par RRF : une RQ en français retrouve ainsi un corpus anglais ;
-    - `semantic` : cosinus des embeddings injectés (hachage en mémoire aujourd'hui).
-    Les deux renvoient un score ramené à [0, 1], comparable quand l'agent fusionne leurs résultats.
+    - `lexical` (1re recherche) : BM25 (mots vides FR/EN retirés, accents neutralisés, racinisation
+      légère) sur la requête de l'agent complétée par `extra_queries` (termes anglais du plan, requêtes
+      des facettes), classements fusionnés par RRF. Avec `retrieval.hybrid`, les classements DENSES des
+      mêmes requêtes entrent dans la même fusion (recherche hybride ; le nom TD06 est conservé) ;
+    - `semantic` : embeddings injectés (denses si disponibles, sinon hachage) sur la requête ciblée ;
+    - `retrieval.reranker` / `retrieval.mmr_lambda` : reranking cross-encoder (avec `rerank_query`, la RQ)
+      puis diversité, appliqués aux deux outils.
+    Score pondéré par la section du chunk ; ramené à [0, 1] pour que la fusion des cycles soit cohérente.
     """
     extra = list(extra_queries or [])
-    # Score pondéré par la section du chunk : résultats et conclusion favorisés, bibliographie écartée.
-    return {
-        "lexical": lambda chunks, query, k: bm25_retrieve(chunks, [query, *extra], k, section_weights(chunks)),
-        "semantic": lambda chunks, query, k: embedding_retrieve(chunks, query, embeddings, k, section_weights(chunks)),
-    }
+    config = retrieval or RetrievalConfig()
+    dense = bool(getattr(embeddings, "dense", False))
+
+    def lexical(chunks, query, k):
+        return configured_retrieve(chunks, [query, *extra], k, embeddings=embeddings, config=config,
+                                   weights=section_weights(chunks), rerank_query=rerank_query or query,
+                                   use_dense=config.hybrid and dense)
+
+    def semantic(chunks, query, k):
+        if not dense and config.reranker is None and config.mmr_lambda is None:
+            return embedding_retrieve(chunks, query, embeddings, k, section_weights(chunks))
+        return configured_retrieve(chunks, [query], k, embeddings=embeddings, config=config,
+                                   weights=section_weights(chunks), rerank_query=rerank_query or query,
+                                   use_bm25=not dense, use_dense=dense)
+
+    return {"lexical": lexical, "semantic": semantic}
 
 
 def document_chunks(doc, chunk_size: int = EVIDENCE_CHUNK_SIZE, chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP) -> list:
@@ -1013,6 +1028,7 @@ def evidence_stage(
     min_quote_words: int = MIN_QUOTE_WORDS,
     retrieval_queries: dict[str, list[str]] | None = None,
     max_evidence_per_pair: int = 1,
+    retrieval: RetrievalConfig | None = None,
 ) -> EvidenceOutcome:
     used_quotes: dict[str, str] = {}  # clé de citation -> RQ qui l'a retenue la première
     items: list[EvidenceItem] = []
@@ -1026,7 +1042,7 @@ def evidence_stage(
         facets_by_rq[rq.identifier] = facets
         # Requêtes complémentaires : termes anglais du plan + requête conseillée de chaque facette.
         extra = [*(retrieval_queries or {}).get(rq.identifier, []), *(f.query_hint for f in facets)]
-        tools = evidence_tools(embeddings, extra)
+        tools = evidence_tools(embeddings, extra, retrieval, rerank_query=rq.question)
         for doc in documents:
             done += 1
             print(f"[preuves] {done}/{total} : {rq.identifier} × {doc.paper_id}", file=sys.stderr, flush=True)
@@ -1082,6 +1098,7 @@ def make_evidence_repairer(
     chunk_size: int = EVIDENCE_CHUNK_SIZE,
     chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP,
     min_quote_words: int = MIN_QUOTE_WORDS,
+    retrieval: RetrievalConfig | None = None,
 ) -> Callable[[dict], EvidenceItem | None]:
     """Réparation `quality→rag` : une NOUVELLE recherche pour une affirmation que Quality juge non soutenue.
 
@@ -1104,7 +1121,7 @@ def make_evidence_repairer(
         facets = facets_by_rq.get(rq.identifier, [])
         extra = [*(retrieval_queries or {}).get(rq.identifier, []), *(f.query_hint for f in facets)]
         state = run_adaptive_retrieval(
-            rq.question, facets, chunks, evidence_tools(embeddings, extra), decider,
+            rq.question, facets, chunks, evidence_tools(embeddings, extra, retrieval, rerank_query=rq.question), decider,
             k=2 * k, max_iterations=max_iterations, memory_limit=2 * memory_limit,
         )
         if not state.selected_chunks:
@@ -1259,6 +1276,8 @@ class SLRComponents:
     top_k: int = EVIDENCE_TOP_K
     evidence_per_pair: int = 1  # live : MAX_EVIDENCE_PER_PAIR (extracteur qui renvoie plusieurs phrases)
     repair_evidence: bool = False  # live : quality→rag relance une recherche pour chaque affirmation signalée
+    retrieval: RetrievalConfig | None = None  # lot 2 : hybride / reranking / MMR (None = BM25 du lot 1)
+    evidence_memory: int = 4  # chunks gardés par l'agent entre ses deux recherches (lot 2 : 6 en live)
 
 
 @dataclass
@@ -1334,6 +1353,8 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
                 "llm": getattr(components.model, "model", None) or getattr(components.model, "model_name", None) or type(components.model).__name__,
                 "chunk_size": components.chunk_size, "chunk_overlap": components.chunk_overlap,
                 "min_quote_words": components.min_quote_words, "top_k": components.top_k,
+                "embeddings": getattr(components.embeddings, "model_name", type(components.embeddings).__name__),
+                "retrieval": (components.retrieval or RetrievalConfig()).label, "evidence_memory": components.evidence_memory,
             },
         })
         return SLRResult(
@@ -1452,6 +1473,7 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
         chunk_size=components.chunk_size, chunk_overlap=components.chunk_overlap,
         min_quote_words=components.min_quote_words, k=components.top_k,
         retrieval_queries=retrieval_queries, max_evidence_per_pair=components.evidence_per_pair,
+        retrieval=components.retrieval, memory_limit=components.evidence_memory,
     )
     evidence_payload = {"required_rqs": sorted({e.rq_id for e in evid.items}), "evidence": [e.model_dump() for e in evid.items], "rejected": evid.rejected, "traces": evid.traces}
     _write_json(artifacts / "slr_evidence.json", evidence_payload)
@@ -1502,6 +1524,7 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
             retrieval_queries=retrieval_queries, paper_urls=paper_urls, paper_years=paper_years,
             abstract_only=abstract_ids, k=components.top_k, chunk_size=components.chunk_size,
             chunk_overlap=components.chunk_overlap, min_quote_words=components.min_quote_words,
+            retrieval=components.retrieval, memory_limit=components.evidence_memory,
         ) if components.repair_evidence else None,
     )
     ctx["quality"] = quality
