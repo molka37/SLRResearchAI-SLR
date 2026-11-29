@@ -59,6 +59,7 @@ from slrresearch.rag.rag_artifacts import (
     load_rag_handoff,
 )
 from slrresearch.rag.chunking import chunk_sentences, section_weights
+from slrresearch.rag.diagnostics import behaviour_markdown, rag_behaviour
 from slrresearch.rag.rag_pipeline import build_context, verify_evidence
 from slrresearch.search.react_agent import run_react_agent
 from slrresearch.screening.screening_agent import ScreeningAgent, ScreeningDecision
@@ -1053,16 +1054,22 @@ def evidence_stage(
                 rq.question, facets, chunks, tools, decider, k=k,
                 max_iterations=max_iterations, memory_limit=memory_limit,
             )
-            traces.append(
-                {
-                    "rq_id": rq.identifier,
-                    "paper_id": doc.paper_id,
-                    "status": state.status,
-                    "retrieval_calls": state.retrieval_calls,
-                    "covered_facets": state.covered_facets,
-                    "missing_facets": state.missing_facets,
-                }
-            )
+            # Trace du couple, lue par le rapport et l'interface (suivi du RAG : sélection, rejets, causes).
+            trace = {
+                "rq_id": rq.identifier,
+                "paper_id": doc.paper_id,
+                "source": "abstract" if doc.paper_id in (abstract_only or set()) else "fulltext",
+                "status": state.status,
+                "retrieval_calls": state.retrieval_calls,
+                "searches": [{"tool": e.tool, "query": e.query[:200], "found": e.found} for e in state.trace],
+                "chunks_total": len(chunks),
+                "covered_facets": state.covered_facets,
+                "missing_facets": state.missing_facets,
+                "selected": [{"chunk_id": c["chunk_id"], "page": c["page"], "section": c.get("section", ""),
+                              "score": round(c.get("retrieval_score", 0.0), 3)} for c in state.selected_chunks],
+                "proposals": 0, "evidence_ids": [], "outcome": "no_passage",
+            }
+            traces.append(trace)
             if not state.selected_chunks:
                 continue
             kept, refused = extract_pair_evidence(
@@ -1070,12 +1077,19 @@ def evidence_stage(
                 min_quote_words=min_quote_words, max_evidence=max_evidence_per_pair, used_quotes=used_quotes,
             )
             rejected += refused
+            sections = {c["chunk_id"]: c.get("section", "") for c in state.selected_chunks}
             for verified in kept:
                 used_quotes.setdefault(match_key(verified.supporting_quote), rq.identifier)
                 items.append(
                     to_evidence_item(f"E{len(items) + 1}", rq, doc, verified, facets, paper_urls=paper_urls,
                                      paper_years=paper_years, abstract_only=abstract_only)
                 )
+                trace["evidence_ids"].append(items[-1].id)
+                trace.setdefault("evidence_sections", []).append(sections.get(verified.chunk_id, ""))
+            trace["proposals"] = len(kept) + sum(r["status"] != "no_evidence" for r in refused)
+            trace["outcome"] = ("evidence" if kept else "abstained" if any(r["status"] == "no_evidence" for r in refused)
+                                else "rejected")
+            trace["causes"] = [{"status": r["status"], "reason": r["reason"]} for r in refused]
     return EvidenceOutcome(items, rejected, traces, facets_by_rq)
 
 
@@ -1145,6 +1159,11 @@ def make_evidence_repairer(
 # ---------------------------------------------------------------------------
 # TD07 : Plan-and-Execute → note de synthèse
 # ---------------------------------------------------------------------------
+
+
+def rag_payload(outcome: EvidenceOutcome) -> dict:
+    """Preuves, rejets et traces au format de `slr_evidence.json` (lu par le rapport et l'interface)."""
+    return {"evidence": [e.model_dump() for e in outcome.items], "rejected": outcome.rejected, "traces": outcome.traces}
 
 
 def make_rule_based_planner(facets_by_rq: dict[str, list[EvidenceFacet]]):
@@ -1475,11 +1494,14 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
         retrieval_queries=retrieval_queries, max_evidence_per_pair=components.evidence_per_pair,
         retrieval=components.retrieval, memory_limit=components.evidence_memory,
     )
-    evidence_payload = {"required_rqs": sorted({e.rq_id for e in evid.items}), "evidence": [e.model_dump() for e in evid.items], "rejected": evid.rejected, "traces": evid.traces}
+    evidence_payload = {"required_rqs": sorted({e.rq_id for e in evid.items}), **rag_payload(evid)}
     _write_json(artifacts / "slr_evidence.json", evidence_payload)
     ctx["evidence_outcome"] = evid
     abstained = sum(1 for r in evid.rejected if r["status"] == "no_evidence")
     duplicates = sum(1 for r in evid.rejected if r["status"] == "duplicate")
+    behaviour = rag_behaviour(evidence_payload)
+    flow.update(proposal_rejection_rate=behaviour["proposal_rejection_rate"],
+                proposal_selection_rate=behaviour["proposal_selection_rate"], evidence_proposals=behaviour["proposals"])
     flow.update(evidence_verified=len(evid.items), evidence_rejected=len(evid.rejected) - abstained - duplicates,
                 evidence_abstained=abstained, evidence_duplicates=duplicates,
                 rqs_with_evidence=len({e.rq_id for e in evid.items}))
@@ -1627,19 +1649,18 @@ def build_slr_report(ctx: dict, flow: dict, stages: list[dict], synthesis, evide
             lines.append(f"| {item.id} | {item.rq_id} | {item.paper_title} (`{item.paper_id}`) | {item.year or '—'} | {where} | {', '.join(item.facets) or '—'} |")
         if any(item.source == "abstract" for item in evidence):
             lines += ["", "Les preuves marquées « résumé » viennent du seul résumé : texte intégral non accessible, résultats moins détaillés."]
-        outcome = ctx.get("evidence_outcome")
-        refused = [r for r in (outcome.rejected if outcome else []) if r["status"] not in {"no_evidence", "duplicate"}]
-        abstentions = len(outcome.rejected) - len(refused) if outcome else 0
-        if refused:
-            reasons = Counter(r["reason"] for r in refused)
-            lines += ["", f"{len(refused)} proposition(s) rejetée(s) ou à revoir :"]
-            lines += [f"- {count} × {reason}" for reason, count in reasons.most_common()]
-        if abstentions:
-            lines += ["", f"{abstentions} couple(s) (RQ, étude) sans phrase pertinente : le modèle s'est abstenu plutôt que de citer un passage hors sujet."]
         answered = {item.rq_id for item in evidence}
         uncovered = [q.identifier for q in ctx.get("questions", []) if q.identifier not in answered]
         if uncovered:
             lines += ["", "Questions SANS aucune preuve vérifiée (non répondues) : " + ", ".join(uncovered) + "."]
+
+    outcome = ctx.get("evidence_outcome")
+    if outcome is not None:  # aussi quand le run s'arrête faute de preuve : c'est là qu'on en a le plus besoin
+        if not evidence:
+            lines += ["", "## 4. Extraction des preuves", "", "Aucune preuve vérifiée."]
+        search = ctx.get("search")
+        titles = {p.id: p.title for p in search.papers} if search else {}
+        lines += behaviour_markdown(rag_payload(outcome), titles, repaired=flow.get("evidence_repaired", 0) or 0)
 
     if synthesis:
         metrics = {(c["metrics"].rq_coverage, c["metrics"].consistency, c["metrics"].section_coverage) for c in synthesis.comparisons if c["metrics"].valid}

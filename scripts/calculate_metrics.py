@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from slrresearch.rag.diagnostics import rag_behaviour
 from slrresearch.reporting.agreement import cohen_kappa
 
 
@@ -230,6 +231,10 @@ def calculate_metrics(run_dir: Path) -> dict:
         "budget_exhausted_rate": safe_rate(sum(t.get("status") == "budget_exhausted" for t in traces), len(traces)),
         "repaired_evidence": flow.get("evidence_repaired", 0) or 0,
     }
+    # Taux de sélection / de rejet des propositions du LLM (mêmes définitions que le rapport et l'interface).
+    behaviour = rag_behaviour(evidence_data, flow.get("evidence_repaired", 0) or 0)
+    evidence_metrics["rag"].update({key: behaviour[key] for key in (
+        "proposals", "proposal_selection_rate", "proposal_rejection_rate", "pair_selection_rate", "evidence_sections")})
 
     # --------------------------------------------------
     # 5. Qualité de la synthèse

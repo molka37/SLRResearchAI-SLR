@@ -212,3 +212,25 @@ Le reranking est donc **activé par défaut en live sur 5 candidats** (`LIVE_RER
 coupe, et sans modèle local la chaîne s'en passe. Coût mesuré : ~2 s de CPU par paire notée, ~100 s pour les
 18 couples (RQ, étude) d'un run comme celui du 25/11 ; il croît avec le nombre d'études retenues (le cache évite
 de renoter un même passage). Sur ce CPU, c'est le poste le plus lent de l'étape de preuves.
+
+# Suivi du RAG dans le rapport et l'interface
+
+Pour qu'un utilisateur suive le comportement du RAG d'une analyse, sans lire les artefacts JSON :
+
+- **Traces par couple (RQ, étude)** dans `slr_evidence.json` (`traces`) : source (texte intégral / résumé),
+  recherches de l'agent (outil, requête, résultats), passages retenus (page, section, score), nombre de
+  propositions du LLM, résultat (`evidence`, `abstained`, `rejected`, `no_passage`), preuves et causes.
+- **Indicateurs** (`rag/diagnostics.py`, `rag_behaviour`) : taux de sélection et **taux de rejet des
+  propositions**, abstentions, couples couverts (dont textes intégraux), doublons, citations à relire,
+  sections d'où viennent les preuves, recherches par couple, preuves de remplacement.
+- **Rapport** (`slr_report.md`, section 4) : sous-section « Comportement du RAG » (indicateurs, causes de
+  non-sélection regroupées, suivi par couple). Elle s'affiche aussi quand le run s'arrête faute de preuve.
+- **Interface**, onglet « 📚 Preuves » : cartes d'indicateurs (le détail en infobulle), nombres bruts, causes
+  de non-sélection, tableau de suivi par couple filtrable par résultat. Les analyses antérieures s'affichent
+  avec les informations disponibles (source et passages inconnus).
+- **Métriques de run** (`scripts/calculate_metrics.py`, `evidence.rag`) : mêmes taux, pour comparer les runs.
+  Exemple, run du 25/11 : 4 propositions, 100 % sélectionnées, 0 % de rejet, 78 % d'abstentions.
+
+Définitions : une *proposition* est une phrase proposée par le LLM ; elle est *sélectionnée* si elle passe la
+vérification mot pour mot (et n'est pas un doublon), *rejetée* si la vérification échoue ou demande une
+relecture. Une *abstention* n'est pas une proposition (aucune phrase ne répond).

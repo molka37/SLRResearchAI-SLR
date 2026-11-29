@@ -96,6 +96,9 @@ does not depend on `synthesis/`). To add a stage: new sub-package, wired in `pip
 - Live: programmatic decider (`controlled_decider`), sentence extractor with `max_picks=2` (one call, list of
   proposals), cross-RQ duplicate rule (`extract_pair_evidence`), and a real `quality→rag` repair
   (`make_evidence_repairer` → `quality_stage(evidence_repairer=...)`).
+- RAG behaviour is traced per (RQ, paper) in `slr_evidence.json` `traces` and summarised by `rag/diagnostics.py`
+  (selection / proposal-rejection rates, causes): shown in the report (section 4, « Comportement du RAG »), the UI
+  evidence tab (`rag_behaviour_view`) and `calculate_metrics.py`.
 - **Measure every RAG change**: `python scripts/evaluate_rag.py --label "..."` (oracle replaces the LLM; benchmark
   in `data/rag_benchmark/benchmark.json`, FR and EN questions plus 10 probe questions without plan terms; flags
   `--embeddings dense --hybrid --rerank [--rerank-pool N --rerank-cold] --mmr --section-strength --memory --chunk-size` pick the config, recorded with each

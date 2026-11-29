@@ -507,11 +507,41 @@ def arbitration(run: rs.RunData) -> None:
             st.rerun()
 
 
+def rag_behaviour_view(run: rs.RunData) -> None:
+    """Suivi du RAG : indicateurs, causes de non-sélection, puis le détail de chaque couple (RQ, étude)."""
+    payload = run.evidence
+    if not payload.get("traces"):
+        return
+    st.markdown("#### Comportement du RAG")
+    st.caption("Pour chaque couple (question, étude), le RAG retrouve des passages, le LLM propose des phrases, "
+               "puis chaque phrase est vérifiée mot pour mot dans la source.")
+    cards = vw.rag_cards(payload, repaired=run.flow.get("evidence_repaired", 0) or 0)
+    for start_index in range(0, len(cards), 4):
+        cols = st.columns(4)
+        for col, (label, value, help_text) in zip(cols, cards[start_index:start_index + 4]):
+            metric(col, label, value, help_text)
+    st.caption(vw.rag_counts_line(payload))
+    causes = vw.rag_cause_rows(payload)
+    if causes:
+        st.markdown("##### Causes de non-sélection")
+        st.dataframe(causes, hide_index=True)
+    st.markdown("##### Suivi par couple (question × étude)")
+    result = st.selectbox("Résultat", vw.RESULT_FILTERS, key="rag_result_filter")
+    titles = {p["id"]: p.get("title", p["id"]) for p in run.papers}
+    rows = vw.rag_pair_rows(payload, titles, result)
+    if rows:
+        st.dataframe(rows, hide_index=True)
+    else:
+        st.caption("Aucun couple pour ce filtre.")
+
+
 def tab_evidence(run: rs.RunData) -> None:
     items = run.evidence.get("evidence", [])
+    rag_behaviour_view(run)
     if not items:
         st.info("Aucune preuve vérifiée pour cette analyse.")
         return
+    st.markdown("#### Preuves sélectionnées")
     st.caption("Chaque citation a été retrouvée mot pour mot dans la source avant d'être acceptée.")
     grouped = vw.evidence_by_rq(items)
     questions = {q["identifier"]: q["question"] for q in run.questions}
@@ -530,7 +560,7 @@ def tab_evidence(run: rs.RunData) -> None:
     st.dataframe(vw.coverage_rows(items, sorted(questions) or sorted(grouped)), hide_index=True)
     rejected = run.evidence.get("rejected", [])
     if rejected:
-        with st.expander(f"Propositions rejetées et abstentions ({len(rejected)})"):
+        with st.expander(f"Détail brut des propositions non sélectionnées et abstentions ({len(rejected)})"):
             st.dataframe(rejected, hide_index=True)
 
 

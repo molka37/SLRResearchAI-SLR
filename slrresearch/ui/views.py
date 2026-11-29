@@ -372,3 +372,57 @@ def evolution_rows(before: dict, after: dict) -> list[dict]:
             "Modifiée": "oui" if old != new else "non",
         })
     return rows
+
+
+# ---------------------------------------------------------------------------
+# Comportement du RAG (onglet Preuves)
+# ---------------------------------------------------------------------------
+
+from slrresearch.rag.diagnostics import OUTCOME_LABELS, cause_rows, pair_rows, rag_behaviour  # noqa: E402
+
+
+def percent(value) -> str:
+    return "—" if value is None else f"{value:.0%}"
+
+
+def rag_cards(evidence_payload: dict, repaired: int = 0) -> list[tuple[str, str, str]]:
+    """(libellé court, valeur courte, aide détaillée) des indicateurs du RAG, dans l'ordre d'affichage."""
+    b = rag_behaviour(evidence_payload, repaired)
+    full = b["fulltext"]
+    return [
+        ("Sélection", percent(b["proposal_selection_rate"]),
+         f"{b['selected']} proposition(s) du LLM sur {b['proposals']} retenues après vérification mot pour mot"),
+        ("Rejet", percent(b["proposal_rejection_rate"]),
+         f"Taux de rejet des propositions : {b['verification_rejects']} sur {b['proposals']} refusées par la "
+         "vérification (citation absente, trop courte) ou envoyées en relecture"),
+        ("Abstention", percent(b["abstention_rate"]),
+         f"{b['abstentions']} couple(s) (RQ, étude) sur {b['pairs']} où le LLM a jugé qu'aucune phrase ne répondait "
+         "(préférable à une preuve hors sujet)"),
+        ("Couples couverts", percent(b["pair_selection_rate"]),
+         f"{b['pairs_with_evidence']} couple(s) (RQ, étude) sur {b['pairs']} avec au moins une preuve"),
+        ("Textes intégraux", percent(full["rate"]),
+         f"{full['with_evidence']} couple(s) sur {full['pairs']} dont l'étude est en texte intégral ont donné une preuve"),
+        ("Doublons", str(b["duplicates"]), "Phrases déjà retenues pour une autre RQ, écartées car une autre preuve existait"),
+        ("À relire", str(b["human_review"]), "Citations presque exactes : à vérifier par un humain"),
+        ("Recherches", f"{b['avg_retrieval_calls']:.1f}" if b["avg_retrieval_calls"] is not None else "—",
+         "Nombre moyen de recherches de l'agent par couple (2e recherche si des aspects attendus manquent)"),
+    ]
+
+
+def rag_counts_line(evidence_payload: dict) -> str:
+    """Les nombres bruts derrière les taux, sur une ligne."""
+    b = rag_behaviour(evidence_payload)
+    return (f"{b['pairs']} couples (RQ, étude) · {b['proposals']} propositions du LLM · {b['selected']} sélectionnées · "
+            f"{b['verification_rejects']} rejetées · {b['abstentions']} abstentions · {b['no_passage']} sans passage")
+
+
+RESULT_FILTERS = ["Tous", *OUTCOME_LABELS.values()]
+
+
+def rag_pair_rows(evidence_payload: dict, titles: dict[str, str] | None = None, result: str = "Tous") -> list[dict]:
+    rows = pair_rows(evidence_payload, titles)
+    return rows if result == "Tous" else [r for r in rows if r["Résultat"] == result]
+
+
+def rag_cause_rows(evidence_payload: dict) -> list[dict]:
+    return cause_rows(evidence_payload)

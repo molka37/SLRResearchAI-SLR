@@ -146,3 +146,13 @@ def test_echec_d_une_analyse_est_explique_sans_planter(app, monkeypatch):
     next(b for b in app.button if b.key == "failed_back").click()
     app.run()
     assert app.text_area(key="topic") is not None and not app.tabs
+
+
+def test_onglet_preuves_montre_le_comportement_du_rag(app):
+    app = launch(app)
+    text = visible_text(app)
+    assert "comportement du rag" in text and "suivi par couple" in text
+    labels = {m.label for m in app.metric}
+    assert {"Sélection", "Rejet", "Abstention", "Couples couverts"} <= labels
+    assert kpis(app)["Rejet"] == "0%" and "propositions du llm" in text
+    assert any(s.label == "Résultat" for s in app.selectbox)  # filtre du suivi par couple
