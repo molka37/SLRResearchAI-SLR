@@ -57,3 +57,27 @@ def test_repli_sans_modele_du_lot_2(bench):
         assert metrics[language]["pair_hit_rate"] == 1.0, language
     assert metrics["probes_en"]["rank_hit_at_3"] >= 0.9
     assert metrics["probes_fr"]["rank_hit_at_3"] >= 0.6
+
+
+# --- Déterminisme : le banc ne doit pas dépendre du hachage des chaînes (PYTHONHASHSEED) -----------
+
+def test_facettes_des_sondes_identiques_quelle_que_soit_la_graine_de_hachage():
+    """Avec un `set`, l'ordre des mots de même longueur suivait PYTHONHASHSEED : les 3 mots-clés retenus,
+    donc la 2e recherche de l'agent et le MRR des sondes (0,124 / 0,128), changeaient d'un passage à l'autre."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    code = ("import json; from slrresearch.pipeline.rag_benchmark import load_benchmark, question_facet; "
+            "b = load_benchmark(); "
+            "print(json.dumps([question_facet(q.identifier, q.question)[0].keywords "
+            "for lang in ('fr', 'en') for q in b.probes_in(lang)]))")
+    root = Path(__file__).parents[2]
+
+    def keywords(seed: str) -> str:
+        env = {**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": str(root)}
+        return subprocess.run([sys.executable, "-c", code], env=env, cwd=root, capture_output=True,
+                              text=True, check=True).stdout
+
+    assert keywords("7") == keywords("8") == keywords("10")  # 8 et 10 divergeaient de 7 avant la correction

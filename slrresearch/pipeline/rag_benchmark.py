@@ -369,7 +369,10 @@ def question_facet(rq_id: str, question: str) -> list:
     from slrresearch.rag.agentic_rag_models import EvidenceFacet
     from slrresearch.rag.retrieval import analyze
 
-    words = sorted(set(analyze(question)), key=len, reverse=True) or ["question"]
+    # Mots les plus longs d'abord ; à longueur égale, ordre d'apparition dans la question (tri stable sur un
+    # dict ordonné). Avec un `set`, l'ordre des ex-aequo suivait le hachage des chaînes (PYTHONHASHSEED) : la
+    # troncature à 3 mots-clés changeait d'un passage à l'autre, et le MRR des sondes avec (0,124 ou 0,128).
+    words = sorted(dict.fromkeys(analyze(question)), key=len, reverse=True) or ["question"]
     return [EvidenceFacet(id=f"{rq_id.lower()}_q", label="Question", keywords=words[:3], query_hint=question)]
 
 
