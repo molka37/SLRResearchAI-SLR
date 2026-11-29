@@ -16,6 +16,7 @@ from slrresearch.rag.agentic_rag import controlled_decider
 from slrresearch.core.config import Settings, build_model, tune_for_planning
 from slrresearch.core.embeddings import HashingEmbeddings
 from slrresearch.core.cache import DiskCache
+from slrresearch.core.budget import CallBudget
 from slrresearch.core.llm import JsonFallbackModel
 from slrresearch.documents.pdf_loader import extract_pdf_pages  # noqa: F401  (réexporté pour les tests)
 from slrresearch.search.policies import LLMDecisionPolicy
@@ -24,8 +25,7 @@ from slrresearch.rag.rag_models import ProposedEvidence
 from slrresearch.rag.rag_pipeline import build_llm_extractor
 from slrresearch.rag.sentence_extractor import build_sentence_extractor
 from slrresearch.search.real_tools import build_real_registry
-from slrresearch.quality.quality_agent import build_llm_judge
-from slrresearch.pipeline.slr_quality import build_llm_relevance_checker
+from slrresearch.pipeline.slr_quality import build_claim_judge, build_llm_relevance_checker
 from slrresearch.pipeline.human_feedback import ReviewPolicy, feedback_store
 from slrresearch.pipeline.slr_pipeline import (
     MAX_EVIDENCE_PER_PAIR,
@@ -132,6 +132,10 @@ LIVE_MMR_LAMBDA = 0.7
 LIVE_CHUNK_SIZE = 2000
 # 5 candidats notés : même résultat que 8 ou 12, moins de paires (51 contre 69 en cache froid) ; 3 perd les sondes.
 LIVE_RERANK_POOL = 5
+# Couples (RQ, étude) d'une même RQ extraits en parallèle (appels LLM concurrents, comme le screening).
+LIVE_EVIDENCE_WORKERS = 4
+# Rétroaction vers la recherche : au plus un tour après la sélection et un après les preuves (stages/feedback.py).
+LIVE_FEEDBACK_ROUNDS = 2
 EMBEDDINGS_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "embeddings"
 
 
@@ -161,12 +165,15 @@ def build_live_components(
     cache_dir: Path | None = None,
     dense_retrieval: bool = True,
     rerank: bool = True,
+    max_llm_calls: int | None = None,
+    feedback: bool = True,
 ) -> SLRComponents:
     settings = settings or Settings()
     embeddings, retrieval = build_live_retrieval(dense_retrieval, rerank)
     cache = DiskCache(cache_dir) if cache_dir else None
-    model = JsonFallbackModel(build_model(settings), cache=cache)
-    query_model = JsonFallbackModel(tune_for_planning(build_model(settings), settings.groq_model), cache=cache)
+    budget = CallBudget(max_llm_calls) if max_llm_calls else None  # partagé par tous les modèles du run
+    model = JsonFallbackModel(build_model(settings), cache=cache, budget=budget)
+    query_model = JsonFallbackModel(tune_for_planning(build_model(settings), settings.groq_model), cache=cache, budget=budget)
     # « sentence » : le LLM choisit un numéro de phrase (citation toujours exacte).
     # « quote » : ancien mode, le LLM recopie la phrase (échoue souvent avec un petit modèle).
     # Mode « sentence » : jusqu'à MAX_EVIDENCE_PER_PAIR phrases par couple (RQ, étude), en un seul appel.
@@ -191,13 +198,16 @@ def build_live_components(
         # produire la même requête. Il reste disponible pour une expérience.
         decider=controlled_decider,
         use_llm_planner=llm_planner,
-        quality_judge=build_llm_judge(model) if llm_judge else None,
+        quality_judge=build_claim_judge(model) if llm_judge else None,
         relevance_checker=build_llm_relevance_checker(model) if llm_judge else None,
         derive_concepts=derive_concepts,
         mode="live",
         fixture=False,
         evidence_per_pair=MAX_EVIDENCE_PER_PAIR if extractor_mode == "sentence" else 1,
         repair_evidence=True,
+        evidence_workers=LIVE_EVIDENCE_WORKERS,
+        feedback_rounds=LIVE_FEEDBACK_ROUNDS if feedback else 0,
+        llm_budget=budget,
         # Humain dans la boucle du RAG : décisions mémorisées rejouées, cas douteux mis en file de validation.
         review_policy=ReviewPolicy.from_store(feedback_store()),
     )

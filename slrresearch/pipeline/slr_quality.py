@@ -23,14 +23,13 @@ from slrresearch.core.evidence import EvidenceItem
 from slrresearch.core.failures import FailureLog
 from slrresearch.quality.orchestrator import full_supervisor_run
 from slrresearch.quality.quality_agent import evaluate_rules
-from slrresearch.quality.quality_models import ClaimFinding, OrchestrationResult, QualityReport
+from slrresearch.quality.quality_models import ClaimFinding, OrchestrationResult, QualityJudgeDecision, QualityReport
 from slrresearch.quality.td08_runtime import build_state
 
 # Chemin de réparation le plus long (quality→rag→writing→quality) après les 4 handoffs
 # initiaux et l'évaluation : 8 actions et un budget de 7. On garde une marge d'un tour.
 QUALITY_MAX_HANDOFFS = 11
 QUALITY_BUDGET = 10
-_CLAIM_ID = re.compile(r"Réviser (\S+) :")
 
 Judge = Callable[[dict, QualityReport], QualityReport]
 # affirmation signalée (id, rq_id, evidence_ids, text…) → nouvelle preuve vérifiée (id provisoire) ou None
@@ -152,9 +151,50 @@ def build_writing_artifact(synthesis, evidence: list[EvidenceItem], questions) -
 
 
 def flagged_claim_ids(quality: QualityReport) -> set[str]:
-    """Affirmations que QualityAgent juge non soutenues (constats ou retours « Réviser A2 : … »)."""
-    flagged = {f.claim_id for f in quality.findings if f.status != "supported"}
-    return flagged | {m.group(1) for line in quality.feedback if (m := _CLAIM_ID.search(line))}
+    """Affirmations à réparer : constats structurés non « supported ».
+
+    Le texte du feedback (« Réviser A2 : … ») est destiné au lecteur ; il n'est jamais relu pour router une
+    réparation. Un juge LLM qui conteste une affirmation doit le dire dans un champ structuré
+    (`build_claim_judge`), converti en constat.
+    """
+    return {f.claim_id for f in quality.findings if f.status != "supported"}
+
+
+class ClaimJudgeDecision(QualityJudgeDecision):
+    """Décision du juge TD08, avec les affirmations contestées en champ structuré."""
+
+    unsupported: list[OffTopicClaim] = Field(default_factory=list)
+
+
+CLAIM_JUDGE_PROMPT = (
+    "Tu es un juge qualité. Évalue ce rapport et le contrôle déterministe, puis réponds selon le schéma.\n"
+    "Dans `unsupported`, liste UNIQUEMENT les affirmations (claim_id du rapport) que leur citation "
+    "(`evidence_quote`) ne soutient pas, avec une raison courte en français. Ne liste pas les autres.\n"
+    "Rapport : {report}\nContrôle : {rules}"
+)
+
+
+def build_claim_judge(model) -> Judge:
+    """Juge LLM du TD08 dont les contestations deviennent des constats (routés vers `rag`).
+
+    Mêmes règles de fusion que `quality_agent.build_llm_judge` : le juge ne peut pas annuler une alerte
+    déterministe ; verdict le plus sévère, score le plus bas.
+    """
+    structured = model.with_structured_output(ClaimJudgeDecision)
+
+    def judge(report: dict, rule_report: QualityReport) -> QualityReport:
+        result = structured.invoke(CLAIM_JUDGE_PROMPT.format(report=report, rules=rule_report.model_dump()))
+        decision = result if isinstance(result, ClaimJudgeDecision) else ClaimJudgeDecision.model_validate(result)
+        known = {c["id"] for c in report.get("claims", [])}
+        contested = {c.claim_id: f"Juge LLM : {c.reason}" for c in decision.unsupported if c.claim_id in known}
+        merged = apply_extra_findings(rule_report, contested, len(report.get("claims", [])))
+        feedback = list(dict.fromkeys(merged.feedback + decision.feedback))
+        verdicts = {merged.verdict, decision.verdict}
+        verdict = "ESCALATE" if "ESCALATE" in verdicts else "REVISE" if "REVISE" in verdicts else "ACCEPT"
+        return merged.model_copy(update={"verdict": verdict, "score": min(merged.score, decision.score),
+                                         "feedback": feedback, "llm_calls": rule_report.llm_calls + 1})
+
+    return judge
 
 
 def repair_writer(report: dict, quality: QualityReport | None, questions,
@@ -329,18 +369,15 @@ def quality_stage(
             for claim in claims:
                 if (reason := relevance_cache.get(claim["id"])) and claim["id"] not in problems:
                     problems[claim["id"]] = f"Preuve hors sujet pour {claim['rq_id']} : {reason}"
-        for claim in claims:
-            if remembered(claim) and claim["id"] not in problems:
-                problems[claim["id"]] = "décision humaine à appliquer"  # placeholder, résolu juste en dessous
-        for claim_id in list(problems):
-            claim = next(c for c in claims if c["id"] == claim_id)
-            decision, by = human_verdict(claim)
-            if decision == "accept":  # l'humain (ou le RAG fiable) maintient la preuve : la contestation tombe
-                del problems[claim_id]
+        # Décisions humaines (ou du RAG jugé fiable) : sur les preuves contestées, puis sur celles déjà tranchées.
+        by_id = {c["id"]: c for c in claims}
+        remembered_only = [c["id"] for c in claims if c["id"] not in problems and remembered(c)]
+        for claim_id in [*problems, *remembered_only]:
+            decision, by = human_verdict(by_id[claim_id])
+            if decision == "accept":  # l'humain maintient la preuve : la contestation tombe
+                problems.pop(claim_id, None)
             elif decision == "reject":
                 problems[claim_id] = f"Preuve rejetée ({by})."
-            elif problems[claim_id] == "décision humaine à appliquer":
-                del problems[claim_id]
         quality = apply_extra_findings(quality, problems, len(claims))
         if judge is not None:
             try:

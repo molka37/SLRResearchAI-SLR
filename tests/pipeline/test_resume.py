@@ -111,3 +111,11 @@ def test_run_arrete_au_cadrage_n_a_pas_de_point_de_reprise_pour_la_recherche(tmp
 
     run(tmp_path / "run", components(model=Bad()))
     assert "aucun point de reprise" in resume_problem(tmp_path / "run", "search", TOPIC, "offline")
+
+
+def test_journal_unique_dans_slr_run_et_events(tmp_path):
+    events = []
+    result = run(tmp_path / "run", on_event=lambda kind, **data: events.append((kind, data)))
+    logged = [data for kind, data in events if kind == "stage_log"]
+    assert logged == result.stages
+    assert events[-1][0] == "run_done" and events[-1][1]["flow"] == result.flow

@@ -165,3 +165,18 @@ def test_chaine_sans_aucune_preuve_apres_erreurs_s_arrete_proprement(tmp_path):
     assert result.status == "halted" and result.halted_at == "TD05-06 preuves"
     assert result.flow["evidence_errors"] + result.flow["evidence_skipped"] == len(result.questions) * result.flow["fulltext_retrieved"]
     assert "Erreur d'appel" in result.report
+
+
+# --- Cadrage --------------------------------------------------------------------------------------
+
+
+def test_llm_injoignable_au_cadrage_arrete_proprement_le_run(tmp_path):
+    class Down:
+        def invoke(self, prompt):
+            raise RateLimitError("quota épuisé")
+
+    components = build_offline_components(ROOT / "data" / "course_artifacts")
+    components.model = Down()
+    result = run_slr(SLRConfig(topic="Sujet", workdir=tmp_path / "run"), components)
+    assert result.status == "halted" and result.halted_at == "TD01-02 questions"
+    assert result.stages[0]["status"] == "error" and result.stages[0]["error"].startswith("RateLimitError")

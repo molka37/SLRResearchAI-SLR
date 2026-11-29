@@ -25,6 +25,7 @@ streamlit run app.py                 # main UI
 python run_slr.py --offline          # replays data/course_artifacts/, deterministic, no LLM/network
 python run_slr.py --live --topic "..." [--interactive] [--no-cache] [--no-llm-judge] ...
 python run_slr.py --live --topic "..." --resume-from screening [--resume-dir runs/<run>]  # reprise (défaut : sur place)
+python run_slr.py --live --topic "..." --max-llm-calls 150 [--no-feedback]   # plafond d'appels LLM ; sans rétroaction
 
 python scripts/run_query_planning.py --mock      # query generation only, zero LLM calls
 python scripts/run_query_planning.py --live      # real Groq call(s): one in JSON mode (gpt-oss), capped by --max-calls
@@ -48,7 +49,10 @@ Live runs consume the user's Groq quota: prefer `--mock`/`--saved`/
 or another business package** — only `core`. `pipeline/` is the only place that knows all of them and
 writes the handoff adapters between stages. Shared contracts that two stages need (e.g. `EvidenceItem`)
 live in `core/` (`core/evidence.py` is re-exported by `synthesis/planning_models.py` so that `quality/`
-does not depend on `synthesis/`). To add a stage: new sub-package, wired in `pipeline/slr_pipeline.py`.
+does not depend on `synthesis/`). To add a stage: new sub-package, its adapters in
+`pipeline/stages/<stage>.py`, a `run_<stage>` runner wired in `pipeline/slr_pipeline.py` (`STAGE_ORDER` in
+`checkpoint.py`). `slr_pipeline.py` only orchestrates; it re-exports every stage name (tests and scripts import
+from it, and monkeypatch names such as `build_query_plan` there).
 
 ### Pipeline and dependency injection
 
@@ -97,6 +101,18 @@ does not depend on `synthesis/`). To add a stage: new sub-package, wired in `pip
   (`LIVE_RERANK_POOL`; `--no-rerank` disables it; ~2 s CPU per scored pair). Live chunks are 2 000 characters (`LIVE_CHUNK_SIZE`). Every evidence quote is verified verbatim against its source before acceptance
   (`grounded_extractor`), so correctness does not depend on retrieval quality.
 - LLM screening runs in parallel (`screening_stage(..., max_workers=4)`); human arbitration stays sequential.
+  Evidence pairs of the same RQ run in parallel too (`evidence_workers`, live 4), assembled in document order so
+  ids/traces equal the sequential run; RQs stay sequential (cross-RQ duplicate rule). Dense models and the
+  reranker serialise inference behind a lock.
+- Global LLM budget (`core/budget.CallBudget`, `--max-llm-calls`): shared by all `JsonFallbackModel`s, cache hits
+  are free; `BudgetExceeded` is never retried and is absorbed by the failure isolation of each stage.
+- Feedback to search (`pipeline/stages/feedback.py`, `feedback_rounds`, live 2, `--no-feedback`): fewer than 3
+  included studies, or RQs without evidence, run the plan's not-yet-executed `broad`/`core` query (per RQ),
+  screen only NEW papers, and (evidence trigger) fetch them and run the RAG for the uncovered RQs only. Each
+  trigger fires at most once; rounds are listed in the report (section 2) and kept in the checkpoint.
+- Synthesis works for any number of RQs (`synthesis.plan_and_execute.strategy_rq_order`, same order as TD07 for
+  RQ1–RQ3). The live quality judge is `slr_quality.build_claim_judge`: contested claims come back in a structured
+  field and become findings; repair routing reads findings only, never the feedback text.
 
 ### RAG (`rag/`, wired in `slr_pipeline.evidence_stage`)
 

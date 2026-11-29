@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import sys
 
+import threading
+
 from slrresearch.core.embeddings import load_sentence_model
 
 DEFAULT_RERANKER_MODEL = "BAAI/bge-reranker-v2-m3"
@@ -23,12 +25,14 @@ class CrossEncoderReranker:
         self.batch_size = batch_size
         self.max_length = max_length
         self._model = model
+        self._lock = threading.Lock()  # preuves en parallèle : un seul chargement, inférence sérialisée
 
     @property
     def model(self):
-        if self._model is None:
-            self._model = load_sentence_model(self.model_name, cross_encoder=True)
-            self._model.max_length = self.max_length
+        with self._lock:
+            if self._model is None:
+                self._model = load_sentence_model(self.model_name, cross_encoder=True)
+                self._model.max_length = self.max_length
         return self._model
 
     def __call__(self, query: str, texts: list[str]) -> list[float]:
@@ -45,8 +49,10 @@ class CrossEncoderReranker:
                 options = {"activation_fn": torch.nn.Identity()}
             except ImportError:
                 options = {}
-            scores = self.model.predict([(query, texts[i]) for i in missing], batch_size=self.batch_size,
-                                        show_progress_bar=False, **options)
+            model = self.model
+            with self._lock:
+                scores = model.predict([(query, texts[i]) for i in missing], batch_size=self.batch_size,
+                                       show_progress_bar=False, **options)
             fresh = {keys[i]: float(score) for i, score in zip(missing, scores)}
             if self.cache:
                 self.cache.set_many({k: [v] for k, v in fresh.items()})

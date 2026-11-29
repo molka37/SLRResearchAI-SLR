@@ -9,6 +9,7 @@ minutes d'attente pour rien. Le pipeline poursuit avec ce qu'il a déjà obtenu.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 
 MAX_CONSECUTIVE_FAILURES = 3
@@ -29,6 +30,7 @@ class FailureLog:
         self.on_failure = on_failure
         self.entries: list[dict] = []
         self._consecutive = 0
+        self._lock = threading.Lock()  # partagé entre les threads de l'étape des preuves
 
     @property
     def tripped(self) -> bool:
@@ -38,11 +40,12 @@ class FailureLog:
     def record(self, step: str, exc: BaseException, *, counts: bool = True, **context) -> dict:
         """Trace un échec. `counts=False` : échec avec repli local, qui n'ouvre pas le disjoncteur."""
         entry = {"step": step, **context, "error": error_text(exc), "error_type": type(exc).__name__}
-        self.entries.append(entry)
-        if counts:
-            self._consecutive += 1
-            if self.tripped:
-                entry["breaker_opened"] = True
+        with self._lock:
+            self.entries.append(entry)
+            if counts:
+                self._consecutive += 1
+                if self.tripped:
+                    entry["breaker_opened"] = True
         if self.on_failure is not None:
             try:
                 self.on_failure(entry)
@@ -51,4 +54,5 @@ class FailureLog:
         return entry
 
     def success(self) -> None:
-        self._consecutive = 0
+        with self._lock:
+            self._consecutive = 0

@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - annotations seulement
-    from slrresearch.pipeline.slr_pipeline import EvidenceOutcome, ScreeningOutcome, SynthesisOutcome
+    from slrresearch.pipeline.stages.evidence import EvidenceOutcome
+    from slrresearch.pipeline.stages.screening import ScreeningOutcome
+    from slrresearch.pipeline.stages.synthesis import SynthesisOutcome
     from slrresearch.pipeline.slr_quality import QualityOutcome
     from slrresearch.protocol.handoff import SearchPlanArtifact
     from slrresearch.rag.rag_artifacts import DocumentManifest
@@ -89,17 +92,28 @@ class RunState:
     prisma: str | None = None
     halted_at: str | None = None
     resumed: dict | None = None  # {"stage": ..., "source": ...} quand le run reprend un run précédent
+    feedback: list[dict] = field(default_factory=list)  # tours de recherche complémentaire (stages/feedback.py)
+    # Journal unique : chaque entrée de `stages` est aussi publiée (événement `stage_log` d'events.jsonl).
+    on_log: Callable[[dict], None] | None = field(default=None, repr=False)
 
     def log(self, name: str, status: str, **detail) -> None:
-        self.stages.append({"stage": name, "status": status, **detail})
+        entry = {"stage": name, "status": status, **detail}
+        self.stages.append(entry)
+        if self.on_log is not None:
+            self.on_log(entry)
 
     @property
     def papers_by_id(self) -> dict:
         return {p.id: p for p in self.search.papers} if self.search else {}
 
 
-def save_checkpoint(artifacts: Path, run: RunState, stage: str, data: dict | None = None) -> None:
-    """Ajoute l'étape `stage` (terminée) au point de reprise : données propres + flux et journal à cet instant."""
+def save_checkpoint(artifacts: Path, run: RunState, stage: str, data: dict | None = None, *,
+                    log: list[dict] | None = None) -> None:
+    """Ajoute l'étape `stage` (terminée) au point de reprise : données propres + flux et journal à cet instant.
+
+    Les étapes suivantes déjà enregistrées sont retirées (elles seront réécrites). `log` remplace le journal
+    courant quand l'étape est ré-enregistrée plus tard (rétroaction) : sans les entrées des étapes suivantes.
+    """
     path = artifacts / CHECKPOINT_FILE
     checkpoint = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     if stage == STAGE_ORDER[0] or checkpoint.get("topic") != run.topic:
@@ -108,7 +122,8 @@ def save_checkpoint(artifacts: Path, run: RunState, stage: str, data: dict | Non
     completed = [s for s in checkpoint["completed"] if STAGE_ORDER.index(s) < STAGE_ORDER.index(stage)]
     checkpoint["completed"] = [*completed, stage]
     checkpoint["stages"] = {s: v for s, v in checkpoint["stages"].items() if s in completed}
-    checkpoint["stages"][stage] = {"data": data or {}, "flow": dict(run.flow), "log": list(run.stages)}
+    checkpoint["stages"][stage] = {"data": data or {}, "flow": dict(run.flow),
+                                   "log": list(run.stages if log is None else log)}
     path.write_text(json.dumps(checkpoint, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

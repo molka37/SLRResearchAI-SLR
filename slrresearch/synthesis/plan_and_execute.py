@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 
 from slrresearch.synthesis.planning_models import (
@@ -15,16 +16,41 @@ from slrresearch.synthesis.planning_models import (
 Planner = Callable[[str, str, list[EvidenceItem]], PlanCandidate]
 Replanner = Callable[[PlanCandidate, PlanStep, set[str]], PlanCandidate]
 
-STRATEGY_RQ_ORDER = {
-    "direct": ["RQ1", "RQ2", "RQ3"],
-    "cot": ["RQ3", "RQ1", "RQ2"],
-    "tot": ["RQ2", "RQ1", "RQ3"],
-}
+def _rq_key(rq_id: str):
+    """Tri naturel des identifiants : RQ2 avant RQ10."""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", rq_id)]
+
+
+def strategy_rq_order(strategy: str, rq_ids) -> list[str]:
+    """Ordre des RQ imposé à chaque stratégie, pour un nombre quelconque de RQ.
+
+    Généralise l'ordre expérimental du TD07 (identique pour RQ1–RQ3) : `direct` suit l'ordre des questions,
+    `cot` commence par la dernière (la synthèse des compromis guide les autres), `tot` ouvre deux branches
+    (RQ2 puis RQ1) avant les suivantes.
+    """
+    if strategy not in {"direct", "cot", "tot"}:
+        raise ValueError(f"Stratégie inconnue : {strategy}")
+    rqs = sorted(dict.fromkeys(rq_ids), key=_rq_key)
+    if strategy == "direct" or len(rqs) < 2:
+        return rqs
+    if strategy == "cot":
+        return [rqs[-1], *rqs[:-1]]
+    return [rqs[1], rqs[0], *rqs[2:]]
+
+
+def _rq_list(rqs: list[str]) -> str:
+    rqs = sorted(rqs, key=_rq_key)
+    return rqs[0] if len(rqs) == 1 else f"{', '.join(rqs[:-1])} et {rqs[-1]}"
+
+
+# Ordre du TD07 sur ses trois questions (conservé pour les scripts et tests du cours).
+STRATEGY_RQ_ORDER = {strategy: strategy_rq_order(strategy, ["RQ1", "RQ2", "RQ3"]) for strategy in ("direct", "cot", "tot")}
+
 
 def apply_strategy_protocol(plan: PlanCandidate, strategy: str) -> PlanCandidate:
-    """Normalise l'ordre et les dépendances pour comparer les stratégies."""
+    """Normalise l'ordre et les dépendances pour comparer les stratégies (une étape par RQ, N RQ)."""
     by_rq = {step.rq_id: step for step in plan.steps}
-    ordered = [by_rq[rq_id] for rq_id in STRATEGY_RQ_ORDER[strategy]]
+    ordered = [by_rq[rq_id] for rq_id in strategy_rq_order(strategy, by_rq)]
 
     if strategy in {"direct", "cot"}:
         steps = [
@@ -33,13 +59,11 @@ def apply_strategy_protocol(plan: PlanCandidate, strategy: str) -> PlanCandidate
             )
             for i, step in enumerate(ordered)
         ]
-    else:
+    else:  # ToT : deux branches indépendantes, puis les étapes suivantes s'appuient sur les deux
+        branches = [step.id for step in ordered[:2]]
         steps = [
-            ordered[0].model_copy(update={"depends_on": []}),
-            ordered[1].model_copy(update={"depends_on": []}),
-            ordered[2].model_copy(
-                update={"depends_on": [ordered[0].id, ordered[1].id]}
-            ),
+            step.model_copy(update={"depends_on": [] if i < 2 else branches})
+            for i, step in enumerate(ordered)
         ]
 
     summary = {
@@ -91,14 +115,15 @@ def build_planning_prompt(
         }
         for item in evidence
     ]
+    order = strategy_rq_order(strategy, [item.rq_id for item in evidence])
     return (
         f"Objectif : {objective}\n"
         f"Catalogue des preuves autorisées : {evidence_catalog}\n"
-        "Contraintes : créer exactement une étape principale pour chacune de RQ1, RQ2 et RQ3 ; "
+        f"Contraintes : créer exactement une étape principale pour chacune de {_rq_list(order)} ; "
         "citer uniquement les preuves associées à la RQ de l'étape ; citer uniquement les preuves "
         "autorisées ; déclarer les dépendances ; retourner un PlanCandidate JSON.\n"
         f"Le champ strategy doit être exactement : {strategy}.\n"
-        f"Ordre expérimental obligatoire des RQ : {' → '.join(STRATEGY_RQ_ORDER[strategy])}.\n"
+        f"Ordre expérimental obligatoire des RQ : {' → '.join(order)}.\n"
         "Le plan doit contenir une seule étape par RQ, dans cet ordre exact.\n"
         f"Méthode : {instructions[strategy]}"
     )

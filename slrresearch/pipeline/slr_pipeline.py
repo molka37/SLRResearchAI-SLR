@@ -1,1342 +1,151 @@
-"""Orchestrateur SLR : relie les acquis TD01 → TD07 sans les modifier.
+"""Orchestrateur SLR : relie les acquis TD01 → TD08 sans les modifier.
 
-Chaque étape consomme l'artefact validé de la précédente. Les fonctions de ce
-module sont des *adaptateurs* : elles appellent le code fourni (generate/repair
-TD02, ReAct TD03, screening TD04, RAG TD05, RAG agentique TD06, Plan-and-Execute
-TD07) et comblent les « trous » de handoff que le sujet laissait au projet
-personnel (SearchState → SearchArtifact, décisions → ScreeningArtifact,
-PDF → manifeste, preuves vérifiées → EvidenceItem).
+Chaque étape consomme l'artefact validé de la précédente. Le code propre à chaque étape (adaptateurs qui
+appellent le code fourni des TD et comblent les « trous » de handoff : SearchState → SearchArtifact,
+décisions → ScreeningArtifact, PDF → manifeste, preuves vérifiées → EvidenceItem) vit dans
+`pipeline/stages/<étape>.py` ; ce module ne garde que l'orchestration : `run_slr` enchaîne les étapes
+`run_<étape>(RunState, StageContext)`, écrit les artefacts et le point de reprise, puis le rapport.
+Tous les noms des étapes restent importables d'ici (tests, scripts).
 
 Rien n'est codé en dur : tout est injecté via ``SLRComponents``.
 """
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-import hashlib
-import html
 import json
 import re
-from collections import Counter
-import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from io import BytesIO
 from pathlib import Path
 from typing import Callable
 
-import httpx
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel
 
-from slrresearch.rag.agentic_rag import controlled_decider, evaluate_facets, run_adaptive_retrieval
-from slrresearch.rag.agentic_rag_models import AdaptiveRAGState, EvidenceFacet, RetrievalAction
-from slrresearch.rag.rag_models import ProposedEvidence
-from slrresearch.rag.retrieval import RetrievalConfig, configured_retrieve, embedding_retrieve
-from slrresearch.rag.sentence_extractor import split_sentences
-from slrresearch.screening.artifacts import PaperRecord as ArtifactPaper
-from slrresearch.screening.artifacts import SearchArtifact, SearchMetadata, load_search_artifact
-from slrresearch.search.contracts import SearchState
-from slrresearch.protocol.handoff import EXPECTED_TOOLS, ResearchQuestionArtifact, SearchPlanArtifact, load_search_plan
-from slrresearch.protocol.query_planning import QueryPlan, QueryPlanningError, build_query_plan, to_legacy_queries
-from slrresearch.screening.llm_screening_agent import ComparisonResult, LLMScreeningDecision, compare_decisions, screen_with_llm
-from slrresearch.documents.pdf_loader import extract_pdf_pages
-from slrresearch.documents.text_cleaning import match_key, prepare_pages_for_evidence
-from slrresearch.synthesis.plan_and_execute import (
-    STRATEGY_RQ_ORDER,
-    build_llm_planner,
-    compare_planning_strategies,
-    run_classic,
-    run_with_replanning,
-)
-from slrresearch.synthesis.planning_models import EvidenceItem, ExecutionResult, PlanCandidate, PlanStep
-from slrresearch.search.policies import ScriptedPolicy, extract_json_object
-from slrresearch.rag.rag_artifacts import (
-    DocumentManifest,
-    DocumentRecord,
-    ScreeningArtifact,
-    ScreeningRecord,
-    SourceDocument,
-    load_rag_handoff,
-)
-from slrresearch.rag.chunking import chunk_sentences, section_weights
-from slrresearch.rag.diagnostics import behaviour_markdown, rag_behaviour
-from slrresearch.rag.rag_pipeline import build_context, partial_ratio, verify_evidence
-from slrresearch.search.react_agent import run_react_agent
-from slrresearch.screening.screening_agent import ScreeningAgent, ScreeningDecision
-from slrresearch.protocol.search_plan import (
-    SEARCH_CONCEPTS,
-    ResearchQuestion,
-    build_few_shot_prompt,
-    build_queries,
-    run_controlled_workflow,
-)
-from slrresearch.synthesis.td07_runtime import build_report_markdown
-from slrresearch.pipeline.slr_quality import quality_report_markdown, quality_stage, validated_execution
-from slrresearch.pipeline.human_feedback import build_review_queue, feedback_metrics, review_markdown
-from slrresearch.core.failures import FailureLog
+from slrresearch.core.failures import FailureLog, error_text
 from slrresearch.pipeline.checkpoint import (
-    STAGE_LABELS,
-    STAGE_ORDER,
     RunState,
+    STAGE_ORDER,
     discard_reusable_pages,
     prepare_resume,
     reusable_pages,
     save_checkpoint,
 )
-from slrresearch.reporting.agreement import cohen_kappa
+from slrresearch.pipeline.human_feedback import build_review_queue, feedback_metrics
+from slrresearch.pipeline.slr_quality import quality_stage
+from slrresearch.pipeline.stages.feedback import (
+    FEEDBACK_MIN_INCLUDED,
+    feedback_search,
+    merge_evidence,
+    merge_manifest,
+    merge_search,
+    merge_screening as merge_feedback_screening,
+)
+from slrresearch.protocol.handoff import load_search_plan
+from slrresearch.protocol.query_planning import build_query_plan
+from slrresearch.protocol.search_plan import ResearchQuestion
+from slrresearch.rag.agentic_rag import controlled_decider
+from slrresearch.rag.diagnostics import rag_behaviour
+from slrresearch.rag.rag_artifacts import DocumentManifest, ScreeningArtifact, load_rag_handoff
+from slrresearch.rag.retrieval import RetrievalConfig
 from slrresearch.reporting.prisma import build_prisma_svg
 from slrresearch.reporting.references import write_reference_exports
+from slrresearch.screening.artifacts import PaperRecord as ArtifactPaper, load_search_artifact
+from slrresearch.search.policies import ScriptedPolicy
+from slrresearch.synthesis.plan_and_execute import build_llm_planner
+from slrresearch.synthesis.planning_models import EvidenceItem
 
-
-class HumanReviewRequired(RuntimeError):
-    """Le workflow contrôlé s'abstient : un humain doit intervenir."""
-
-
-# ---------------------------------------------------------------------------
-# TD01 + TD02 : sujet → questions de recherche validées → plan de recherche
-# ---------------------------------------------------------------------------
-
-# Le TD02 produit les clés scholar/ieee/acm ; le TD03 attend openalex/crossref/
-# semantic_scholar (handoff.EXPECTED_TOOLS). Ce mapping explicite répare cet écart.
-ENGINE_MAP = {"scholar": "openalex", "ieee": "crossref", "acm": "semantic_scholar"}
-
-
-MAX_TERM_WORDS = 4
-
-
-def _short_terms(terms: list[str]) -> list[str]:
-    """Termes courts et uniques : une phrase longue ne matche rien dans les API."""
-    seen, out = set(), []
-    for term in terms:
-        term = " ".join(str(term).split()[:MAX_TERM_WORDS]).strip(" \"'")
-        if term and term.lower() not in seen:
-            seen.add(term.lower())
-            out.append(term)
-    return out
-
-
-METRIC_WORDS = {"precision", "recall", "accuracy", "efficiency", "speed", "time", "cost", "factor", "factors",
-                "strategy", "strategies", "performance", "effectiveness", "processing"}
-
-
-def _drop_metrics(terms: list[str]) -> list[str]:
-    """Les RQ parlent de précision / temps / efficacité : ce sont des résultats, pas des concepts de recherche."""
-    kept = [t for t in terms if not (set(t.lower().split()) & METRIC_WORDS)]
-    return kept or terms
-
-
-class SearchConcepts(BaseModel):
-    """Concepts de recherche spécifiques au sujet (termes anglais, courts)."""
-
-    task: list[str] = Field(min_length=1, max_length=4)
-    technology: list[str] = Field(min_length=1, max_length=4)
-
-    @field_validator("task", "technology", mode="after")
-    @classmethod
-    def _shorten(cls, value):
-        value = _drop_metrics(_short_terms(value))
-        if not value:
-            raise ValueError("Au moins un terme non vide")
-        return value
-
-
-def questions_stage(model, topic: str):
-    """Few-shot (TD02) → validation regex+Pydantic → un seul repair → sinon humain."""
-    text = str(model.invoke(build_few_shot_prompt(topic)).content).strip()
-    outcome = run_controlled_workflow(model, text)
-    if outcome.status == "human_required":
-        raise HumanReviewRequired(f"Questions de recherche invalides : {outcome.error}")
-    return outcome
-
-
-_STOP = {"a", "an", "and", "for", "in", "of", "on", "the", "to", "with", "by", "using", "use"}
-_GENERIC_TASKS = {"systematic review", "systematic reviews", "literature review", "review"}
-
-
-def _on_topic_tasks(tasks: list[str], topic: str) -> list[str]:
-    """Écarte les termes de tâche hors sujet (« data extraction » pour un sujet de screening) et le
-    terme générique « systematic review », qui noyait la requête OpenAlex. Repli : liste d'origine."""
-    topic_words = {w for w in re.findall(r"[a-z]+", topic.lower()) if w not in _STOP}
-    stem = lambda w: w[:5]
-    topic_stems = {stem(w) for w in topic_words}
-    kept = [
-        t for t in tasks
-        if t.lower().strip() not in _GENERIC_TASKS
-        and any(stem(w) in topic_stems for w in re.findall(r"[a-z]+", t.lower()) if w not in _STOP)
-    ]
-    return kept or tasks
-
-
-def derive_concepts(model, topic: str, questions) -> dict[str, list[str]]:
-    """Le TD02 fixe SEARCH_CONCEPTS pour un seul sujet ; on les dérive du sujet."""
-    prompt = (
-        "Pour une revue systématique, donne les termes de recherche ANGLAIS "
-        "(2 à 3 synonymes par liste) décrivant la tâche étudiée et la technologie.\n"
-        "Chaque terme fait 1 à 3 MOTS maximum (ex. 'abstract screening', 'LLM'), "
-        "jamais une phrase, et n'est pas le sujet recopié tel quel.\n"
-        "IMPORTANT : dérive les termes du SUJET uniquement. 'task' = l'activité étudiée "
-        "(ex. 'title and abstract screening', 'study selection'), 'technology' = l'outil "
-        "(ex. 'large language model', 'LLM', 'GPT'). N'y mets JAMAIS de mesure ou de résultat "
-        "(précision, efficacité, temps, vitesse, stratégie) et ne répète pas 'LLM' dans 'task'.\n"
-        f"Sujet : {topic}\n"
-        + "\n".join(f"{q.identifier}. {q.question}" for q in questions)
-    )
-    try:
-        result = model.with_structured_output(SearchConcepts).invoke(prompt)
-        concepts = SearchConcepts.model_validate(result)
-    except Exception as exc:  # ex. Groq 400 tool_use_failed : le modèle répond en texte au lieu d'appeler l'outil
-        print(f"[concepts] sortie structurée refusée ({type(exc).__name__}) : repli sur du JSON simple", file=sys.stderr)
-        raw = model.invoke(
-            prompt + '\nRéponds UNIQUEMENT par un objet JSON : {"task": ["..."], "technology": ["..."]}'
-        )
-        concepts = SearchConcepts.model_validate(extract_json_object(str(raw.content)))
-    return {"task": _on_topic_tasks(concepts.task, topic), "technology": concepts.technology}
-
-
-def build_boolean_query(concepts: dict[str, list[str]]) -> str:
-    """Même règle que TD02/TODO 5 : AND entre concepts, OR entre couples."""
-    tasks, techs = concepts.get("task", []), concepts.get("technology", [])
-    if not tasks or not techs:
-        raise ValueError("Il faut au moins une tâche et une technologie")
-    return " OR ".join(f'("{t}" AND "{x}")' for t in tasks for x in techs)
-
-
-def build_grouped_query(concepts: dict[str, list[str]]) -> str:
-    """OpenAlex : (tâche1 OR tâche2) AND (techno1 OR techno2).
-
-    Plus strict que le produit croisé du TD02 : chaque article doit contenir une tâche ET une
-    technologie, ce qui évite les clauses génériques (« summary review ») qui remontent du bruit.
-    """
-    tasks, techs = concepts.get("task", []), concepts.get("technology", [])
-    if not tasks or not techs:
-        raise ValueError("Il faut au moins une tâche et une technologie")
-    group = lambda terms: "(" + " OR ".join(f'"{t}"' for t in terms) + ")"
-    return f"{group(tasks)} AND {group(techs)}"
-
-
-def build_plain_query(concepts: dict[str, list[str]], topic: str = "") -> str:
-    """Crossref / Semantic Scholar ignorent AND/OR et font une recherche floue.
-
-    Le sujet lui-même est la meilleure requête (« title screen LLM » ramenait des écrans de
-    télévision et des « Title Page »). À défaut de sujet : 1er terme de chaque concept.
-    """
-    if topic.strip():
-        return topic.strip()
-    tasks, techs = concepts.get("task", []), concepts.get("technology", [])
-    if not tasks or not techs:
-        raise ValueError("Il faut au moins une tâche et une technologie")
-    return f"{tasks[0]} {techs[0]}"
-
-
-def plan_screening_terms(query_plan: QueryPlan) -> dict[str, list[str]]:
-    """Termes du filtre à règles tirés de la requête transversale. Les sigles de moins de 4 caractères sont
-    écartés : le filtre cherche des sous-chaînes (« GAN » se trouve dans « organization »)."""
-    return {"topic": [t for t in query_plan.topic_query.essential_terms if len(t) >= 4]}
-
-
-def search_plan_stage(
-    topic: str, questions, concepts: dict | None = None, query_plan: QueryPlan | None = None
-) -> SearchPlanArtifact:
-    if query_plan is not None:
-        queries = to_legacy_queries(query_plan)  # champ historique dérivé du plan, un texte par moteur
-    elif concepts is None or concepts == SEARCH_CONCEPTS:
-        legacy = build_queries(questions)  # code du TD02, inchangé
-        queries = {ENGINE_MAP[engine]: query for engine, query in legacy.items()}
-    else:
-        if not questions:
-            raise ValueError("Au moins une RQ validée est nécessaire")
-        concepts = {k: _short_terms(v) for k, v in concepts.items()}
-        boolean, plain = build_grouped_query(concepts), build_plain_query(concepts, topic)
-        queries = {engine: (boolean if engine == "openalex" else plain) for engine in EXPECTED_TOOLS}
-    return SearchPlanArtifact(
-        origin="slr_pipeline",
-        produced_by="TD02",
-        topic=topic,
-        questions=[
-            ResearchQuestionArtifact(identifier=q.identifier, question=q.question)
-            for q in questions
-        ],
-        queries=queries,
-        query_plan=query_plan,
-    )
-
-
-# ---------------------------------------------------------------------------
-# TD03 : recherche (ReAct contrôlé) → artefact bibliographique
-# ---------------------------------------------------------------------------
-
-
-TOPIC_QUERY_LIMIT = 6  # résultats par moteur pour la requête transversale
-RQ_RESULTS_BUDGET = 12  # résultats partagés entre les requêtes dédiées aux RQ
-RQ_ENGINE = "openalex"  # seul des trois moteurs à appliquer fiablement AND/OR
-
-
-def select_rq_queries(query_plan: QueryPlan) -> list:
-    """Une requête par RQ : `focused` (sujet + angle propre à la RQ) ; à défaut `broad` si elle garde au moins
-    deux concepts, sinon `core`."""
-    selected = []
-    for rq in query_plan.rq_plans:
-        english = {q.query_type: q for q in rq.queries if q.language == "en"}
-        broad = english.get("broad")
-        if "focused" in english:
-            selected.append(english["focused"])
-        elif broad and len(broad.essential_concepts) >= 2:
-            selected.append(broad)
-        elif "core" in english:
-            selected.append(english["core"])
-    return selected
-
-
-def planned_searches(plan: SearchPlanArtifact) -> list[dict]:
-    """Actions de recherche dérivées du plan. Le plafond total reste proche de l'ancien (3 × 10 résultats),
-    pour ne pas augmenter le nombre d'articles envoyés au screening LLM."""
-    searches = [
-        {"action": "search", "tool": tool, "query": query, "limit": TOPIC_QUERY_LIMIT}
-        for tool, query in plan.queries.items()
-    ]
-    rq_queries = select_rq_queries(plan.query_plan) if plan.query_plan else []
-    if rq_queries:
-        limit = max(2, min(20, RQ_RESULTS_BUDGET // len(rq_queries)))
-        by_key = {(s["tool"], s["query"]): s for s in searches}
-        for q in rq_queries:
-            same = by_key.get((RQ_ENGINE, q.boolean_query))
-            if same:  # requête déjà prévue : on lui ajoute le quota de la RQ au lieu de la rejouer
-                same["limit"] = min(20, same["limit"] + limit)
-            else:
-                by_key[(RQ_ENGINE, q.boolean_query)] = search = {
-                    "action": "search", "tool": RQ_ENGINE, "query": q.boolean_query, "limit": limit}
-                searches.append(search)
-    return searches
-
-
-def sequential_policy(queries: dict[str, str], limit: int = 10) -> ScriptedPolicy:
-    """Politique reproductible : chaque outil une fois, puis finish."""
-    decisions = [
-        {"action": "search", "tool": tool, "query": query, "limit": limit}
-        for tool, query in queries.items()
-    ]
-    return ScriptedPolicy([*decisions, {"action": "finish"}])
-
-
-NOISE_TITLE = re.compile(
-    r"^supplemental (information|material)|^supplementary (information|material|file)"
-    r"|^title page\b|^(front|back) matter\b|^table of contents\b|^cover\b|^editorial board\b",
-    re.I,
+from slrresearch.pipeline.stages.framing import (  # noqa: F401 - réexport (tests, scripts, monkeypatch)
+    ENGINE_MAP,
+    HumanReviewRequired,
+    MAX_TERM_WORDS,
+    METRIC_WORDS,
+    SearchConcepts,
+    _GENERIC_TASKS,
+    _STOP,
+    _drop_metrics,
+    _on_topic_tasks,
+    _short_terms,
+    build_boolean_query,
+    build_grouped_query,
+    build_plain_query,
+    derive_concepts,
+    plan_screening_terms,
+    questions_stage,
+    search_plan_stage,
 )
-
-
-def clean_title(title: str) -> str:
-    """Crossref renvoie parfois '&lt;title&gt;…&lt;/title&gt;' : on décode puis on retire les balises."""
-    return " ".join(re.sub(r"<[^>]+>", " ", html.unescape(title or "")).split())
-
-
-def dedupe_papers(papers: list) -> list:
-    """Déduplication inter-sources (DOI puis titre normalisé) + retrait des annexes sans résumé.
-
-    Le TD03 ne dédoublonne que par identifiant : le même article remonté par OpenAlex (W…) et
-    Crossref (DOI) ou sous deux versions (preprint / éditeur) est compté deux fois.
-    """
-    def norm_title(t: str) -> str:
-        t = re.sub(r"\((pre-?print|version \d+)\)", " ", (t or "").lower())
-        return re.sub(r"[^a-z0-9]+", " ", t).strip()
-
-    def norm_doi(d: str) -> str:
-        return re.sub(r"^https?://(dx\.)?doi\.org/", "", (d or "").lower()).strip()
-
-    best: dict[str, object] = {}
-    for paper in papers:
-        paper = paper.model_copy(update={"title": clean_title(paper.title)})
-        if NOISE_TITLE.match(paper.title) and not paper.abstract:
-            continue
-        key = norm_doi(paper.doi) or norm_title(paper.title)
-        for existing_key, existing in list(best.items()):
-            if norm_title(existing.title) == norm_title(paper.title) and norm_title(paper.title):
-                key = existing_key
-                break
-        current = best.get(key)
-        if current is None or (not current.abstract and paper.abstract):
-            best[key] = paper
-    return list(best.values())
-
-
-def search_stage(plan: SearchPlanArtifact, registry, decide, max_steps: int = 6, target_papers: int = 50) -> SearchState:
-    return run_react_agent(
-        objective=f"Trouver des articles pour la revue : {plan.topic}",
-        queries=plan.queries,
-        registry=registry,
-        decide=decide,
-        max_steps=max_steps,
-        target_papers=target_papers,
-    )
-
-
-def state_to_artifact(
-    state: SearchState,
-    topic: str,
-    *,
-    pedagogical_fixture: bool = False,
-    created_at: str | None = None,
-) -> SearchArtifact:
-    """Handoff TD03 → TD04 automatique (amélioration demandée par le sujet).
-
-    Propriétés garanties : origin == "TD03", requêtes et sources tentées
-    conservées, unique_results == len(papers), erreurs d'API (ex. 429) tracées.
-    """
-    if not state.finished:
-        raise ValueError("Le SearchState doit être terminé avant l'export")
-    if not state.papers:
-        raise ValueError("Aucun article collecté : rien à transmettre au screening")
-    searched = [a for a in state.actions_executed if a.action == "search" and a.tool]
-    attempted = list(dict.fromkeys(a.tool for a in searched))
-    queries = dict(state.queries)
-    for action in searched:  # les requêtes dédiées aux RQ sont tracées en plus de la requête transversale
-        if action.query not in queries.values():
-            extra = sum(key.startswith(f"{action.tool}#") for key in queries) + 2
-            queries[f"{action.tool}#{extra}"] = action.query
-    failures = [
-        f"{o.tool or 'inconnu'}: {o.status}" + (f" ({o.error})" if o.error else "")
-        for o in state.observations
-        if o.status not in {"success", "empty"}
-    ]
-    note = "Erreurs de collecte : " + "; ".join(failures) if failures else ""
-    return SearchArtifact(
-        schema_version="1.0",
-        origin="TD03",
-        topic=topic,
-        created_at=created_at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        pedagogical_fixture=pedagogical_fixture,
-        note=note,
-        search=SearchMetadata(
-            queries=queries,
-            sources_attempted=attempted,
-            stop_reason=state.stop_reason or "unknown",
-            raw_results=sum(o.count for o in state.observations),
-            unique_results=len(state.papers),
-        ),
-        papers=[ArtifactPaper(**paper.model_dump()) for paper in state.papers],
-    )
-
-
-# ---------------------------------------------------------------------------
-# TD04 : screening A (règles) + B (LLM) + C (comparaison) + arbitrage humain
-# ---------------------------------------------------------------------------
-
-# arbitre(paper, A, B|None, comparaison|None) -> ("include"|"exclude", justification) | None
-Arbiter = Callable[..., "tuple[str, str] | None"]
-
-
-def pending_arbiter(paper, deterministic, llm, comparison):
-    """Par défaut : aucune décision inventée, le cas reste en attente d'un humain."""
-    return None
-
-
-class ScriptedArbiter:
-    """Rejoue des décisions humaines déjà prises (id → (décision, justification))."""
-
-    def __init__(self, decisions: dict[str, tuple[str, str]]):
-        self.decisions = decisions
-
-    def __call__(self, paper, deterministic, llm, comparison):
-        return self.decisions.get(paper.id)
-
-
-def console_arbiter(paper, deterministic, llm, comparison):  # pragma: no cover - interactif
-    print(f"\n--- Arbitrage humain : {paper.id} ---\nTitre : {paper.title}\nRésumé : {paper.abstract or '(absent)'}")
-    print(f"A (règles) : {deterministic.decision} {deterministic.reasons}")
-    if llm is not None:
-        print(f"B (LLM)    : {llm.decision} {llm.reasons}")
-    aliases = {"i": "include", "include": "include", "e": "exclude", "exclude": "exclude", "s": "skip", "skip": "skip"}
-    try:
-        while True:  # une faute de frappe ne doit jamais valoir « skip » en silence
-            choice = aliases.get(input("Décision [include(i)/exclude(e)/skip(s)] : ").strip().lower())
-            if choice:
-                break
-            print("  Réponse non reconnue : tape i, e ou s.")
-        if choice == "skip":
-            return None
-        while True:
-            reason = input("Justification (obligatoire) : ").strip()
-            if reason:
-                return (choice, reason)
-            print("  Une justification est obligatoire.")
-    except EOFError:
-        return None
-
-
-@dataclass
-class ScreeningOutcome:
-    records: list[ScreeningRecord]
-    pending: list[dict]
-    stats: dict
-    details: list[dict] = field(default_factory=list)  # détail A / B / C par article (interface, audit)
-
-
-def _screen_all_with_llm(llm_model, papers, topic, include_terms, exclude_terms, max_workers: int) -> dict:
-    """Screening LLM de tous les articles, en parallèle. `{paper_id: décision}` ; échec → absent."""
-    if llm_model is None or not papers:
-        return {}
-
-    def one(paper):
-        try:
-            return paper.id, screen_with_llm(llm_model, paper, topic, include_terms, exclude_terms)
-        except Exception:  # noqa: BLE001 - l'échec est compté par l'appelant
-            return paper.id, None
-
-    if max_workers <= 1:
-        pairs = [one(paper) for paper in papers]
-    else:
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            pairs = list(pool.map(one, papers))
-    return {pid: decision for pid, decision in pairs if decision is not None}
-
-
-def screening_stage(
-    papers: list[ArtifactPaper],
-    topic: str,
-    include_terms: set[str],
-    exclude_terms: set[str],
-    *,
-    llm_model=None,
-    arbiter: Arbiter = pending_arbiter,
-    human_threshold: float = 0.80,
-    max_workers: int = 4,
-) -> ScreeningOutcome:
-    deterministic = {
-        d.paper_id: d
-        for d in ScreeningAgent().run(papers, include_terms, exclude_terms, human_threshold)["decisions"]
-    }
-    records: list[ScreeningRecord] = []
-    pending: list[dict] = []
-    details: list[dict] = []
-    agree = disagree = llm_errors = 0
-    labels_a: list[str] = []
-    labels_b: list[str] = []
-    # Les appels LLM (lents, indépendants) sont lancés en parallèle ; l'arbitrage humain,
-    # lui, reste séquentiel et dans l'ordre des articles.
-    llm_results = _screen_all_with_llm(llm_model, papers, topic, include_terms, exclude_terms, max_workers)
-    for paper in papers:
-        a = deterministic[paper.id]
-        b: LLMScreeningDecision | None = None
-        comparison: ComparisonResult | None = None
-        if llm_model is not None:
-            b = llm_results.get(paper.id)
-            if b is None:  # appel réseau/LLM en échec : cas humain, pas un arrêt
-                llm_errors += 1
-            else:
-                comparison = compare_decisions(a, b)
-                labels_a.append(a.decision)
-                labels_b.append(b.decision)
-                agree += comparison.agreement
-                disagree += not comparison.agreement
-        if comparison is not None:
-            needs_human = comparison.needs_human_review
-        else:  # pas de B, ou B en erreur : on ne décide jamais automatiquement sur A seul si B était attendu
-            needs_human = a.needs_human_review or llm_model is not None
-        detail = {
-            "paper_id": paper.id,
-            "a_decision": a.decision, "a_confidence": a.confidence, "a_reasons": list(a.reasons),
-            "b_decision": b.decision if b else None, "b_confidence": b.confidence if b else None,
-            "b_reasons": list(b.reasons) if b else [], "b_evidence": (b.evidence or "") if b else "",
-            "b_error": llm_model is not None and b is None,
-            "agreement": comparison.agreement if comparison else None,
-            "escalation_reason": comparison.escalation_reason if comparison else "",
-            "needs_human": needs_human, "final_decision": None, "decided_by": "pending",
-        }
-        details.append(detail)
-        if not needs_human:
-            records.append(ScreeningRecord(paper_id=paper.id, final_decision=a.decision, decided_by="automatic", reason="; ".join(a.reasons)))
-            detail.update(final_decision=a.decision, decided_by="automatic")
-            continue
-        verdict = arbiter(paper, a, b, comparison)
-        if verdict is not None:
-            detail.update(final_decision=verdict[0], decided_by="human")
-        if verdict is None:
-            pending.append(
-                {
-                    "paper_id": paper.id,
-                    "title": paper.title,
-                    "deterministic": a.decision,
-                    "llm": b.decision if b else None,
-                    "reason": comparison.escalation_reason if comparison else "; ".join(a.reasons),
-                }
-            )
-        else:
-            records.append(ScreeningRecord(paper_id=paper.id, final_decision=verdict[0], decided_by="human", reason=verdict[1]))
-    stats = {
-        "screened": len(papers),
-        "automatic": sum(r.decided_by == "automatic" for r in records),
-        "human": sum(r.decided_by == "human" for r in records),
-        "pending": len(pending),
-        "included": sum(r.final_decision == "include" for r in records),
-        "excluded": sum(r.final_decision == "exclude" for r in records),
-        "ab_agreement": agree,
-        "ab_disagreement": disagree,
-        "ab_kappa": None if (k := cohen_kappa(labels_a, labels_b)) is None else round(k, 3),
-        "ab_kappa_n": len(labels_a),
-        "llm_errors": llm_errors,
-        "llm_used": llm_model is not None,
-    }
-    return ScreeningOutcome(records, pending, stats, details)
-
-
-# ---------------------------------------------------------------------------
-# Préparation documentaire : papiers retenus → textes intégraux
-# ---------------------------------------------------------------------------
-
-Fetcher = Callable[[ArtifactPaper], "list[str] | None"]
-
-
-PDF_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; SLRResearchAI/1.0; academic research)",
-    "Accept": "application/pdf,text/html;q=0.9,*/*;q=0.8",
-}
-PDF_META = re.compile(r'<meta[^>]+name=["\']citation_pdf_url["\'][^>]+content=["\']([^"\']+)', re.I)
-
-
-def _try_pdf(client: httpx.Client, url: str) -> list[str] | None:
-    """Télécharge `url` ; suit <meta citation_pdf_url> si c'est une page HTML ; None si pas un PDF."""
-    response = client.get(url)
-    response.raise_for_status()
-    if not response.content.startswith(b"%PDF"):
-        match = PDF_META.search(response.text[:200_000])
-        if not match:
-            return None
-        response = client.get(str(httpx.URL(url).join(match.group(1))))
-        response.raise_for_status()
-        if not response.content.startswith(b"%PDF"):
-            return None
-    return extract_pdf_pages(BytesIO(response.content))
-
-
-def open_access_pdf_urls(client: httpx.Client, doi: str) -> list[str]:
-    """Copies PDF en accès ouvert d'un DOI (preprint, arXiv, dépôt…) via OpenAlex.
-
-    Beaucoup d'éditeurs (MDPI, Wiley, BMJ) répondent 403 aux scripts ; le même article a souvent
-    une version ouverte ailleurs. Aucun contournement : on n'utilise que les emplacements OA déclarés.
-    """
-    doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", doi or "").strip()
-    if not doi:
-        return []
-    response = client.get(f"https://api.openalex.org/works/doi:{doi}", params={"select": "locations,best_oa_location"})
-    if response.status_code != 200:
-        return []
-    data = response.json()
-    candidates = [data.get("best_oa_location") or {}, *(data.get("locations") or [])]
-    urls = [loc.get("pdf_url") for loc in candidates if loc.get("is_oa", True) and loc.get("pdf_url")]
-    return list(dict.fromkeys(urls))
-
-
-def http_pdf_fetcher(paper: ArtifactPaper) -> list[str] | None:
-    """PDF en accès ouvert → pages (pdf_loader du TD05).
-
-    Ordre : URL du record, puis copies OA du DOI. Un User-Agent est envoyé ; une page HTML est
-    suivie via <meta citation_pdf_url>. Lève la dernière erreur HTTP si tout a échoué.
-    """
-    if not paper.url and not paper.doi:
-        return None
-    last_error: Exception | None = None
-    tried: set[str] = set()
-    with httpx.Client(follow_redirects=True, timeout=30, headers=PDF_HEADERS) as client:
-        def attempt(url: str):
-            nonlocal last_error
-            if url in tried:
-                return None
-            tried.add(url)
-            try:
-                return _try_pdf(client, url)
-            except (httpx.HTTPError, ValueError) as exc:
-                last_error = exc
-                print(f"[documents] {paper.id}: {type(exc).__name__} sur {url}", file=sys.stderr)
-                return None
-
-        if paper.open_access and paper.url:
-            pages = attempt(paper.url)
-            if pages:
-                return pages
-        try:
-            alternatives = open_access_pdf_urls(client, paper.doi)
-        except (httpx.HTTPError, ValueError):
-            alternatives = []
-        for url in alternatives:
-            pages = attempt(url)
-            if pages:
-                return pages
-    if last_error is not None:
-        raise last_error
-    return None
-
-
-def pages_fingerprint(pages: list[str]) -> str:
-    """Empreinte du texte intégral : détecte un même PDF remonté sous deux identifiants
-    (ex. preprint medRxiv et version éditeur, qui pointent vers le même fichier)."""
-    return hashlib.sha1(match_key(" ".join(pages))[:20000].encode("utf-8")).hexdigest()
-
-
-def documents_stage(included: list[ArtifactPaper], fetcher: Fetcher, *, fixture: bool = False):
-    records: list[DocumentRecord] = []
-    pages: dict[str, list[str]] = {}
-    seen: dict[str, str] = {}
-    for paper in included:
-        key = f"doc_{paper.id}"
-        try:
-            got = fetcher(paper)
-            failed = False
-        except (httpx.HTTPError, ValueError, OSError) as exc:
-            print(f"[documents] {paper.id}: échec {type(exc).__name__}: {exc}", file=sys.stderr)
-            got, failed = None, True
-        if got and (twin := seen.get(pages_fingerprint(got))):
-            print(f"[documents] {paper.id}: texte identique à {twin} : doublon écarté", file=sys.stderr)
-            records.append(DocumentRecord(paper_id=paper.id, status="duplicate", source_url=paper.url, extracted_pages_key=None))
-            continue
-        if got:
-            pages[key] = got
-            seen[pages_fingerprint(got)] = paper.id
-            status = "downloaded"
-        else:
-            status = "unavailable" if failed or paper.open_access else "manual_required"
-        records.append(
-            DocumentRecord(
-                paper_id=paper.id,
-                status=status,
-                source_url=paper.url,
-                extracted_pages_key=key if got else None,
-            )
-        )
-    manifest = DocumentManifest(
-        schema_version="1.0",
-        origin="DOCUMENT_PREPARATION",
-        source_artifact="screening_decisions.json",
-        pedagogical_fixture=fixture,
-        documents=records,
-    )
-    return manifest, pages
-
-
-ABSTRACT_MIN_WORDS = 40
-
-
-def abstract_fallback_documents(manifest, papers: dict[str, ArtifactPaper], min_words: int = ABSTRACT_MIN_WORDS) -> list[SourceDocument]:
-    """Résumés des études retenues dont le texte intégral n'a pas pu être obtenu.
-
-    Les éditeurs qui bloquent les scripts (MDPI, JMIR, Elsevier…) privaient la synthèse de 7 études
-    sur 17. Leur résumé, déjà présent dans les résultats de recherche, contient souvent les chiffres
-    principaux : on l'utilise comme une page unique, et chaque preuve qui en vient est marquée
-    `source="abstract"` dans le rapport.
-    """
-    def words(title: str) -> set[str]:
-        return {w for w in re.findall(r"[a-z0-9]+", title.lower()) if len(w) > 2}
-
-    # Une même étude publiée deux fois (preprint téléchargé + article éditeur bloqué) ne doit pas
-    # être comptée deux fois : on écarte le résumé si son titre recouvre celui d'un texte intégral.
-    fulltext_titles = [words(papers[r.paper_id].title) for r in manifest.documents
-                       if r.status == "downloaded" and r.paper_id in papers]
-    documents = []
-    for record in manifest.documents:
-        paper = papers.get(record.paper_id)
-        if record.status not in {"unavailable", "manual_required"} or not paper:
-            continue
-        if len((paper.abstract or "").split()) < min_words:
-            continue
-        title = words(paper.title)
-        if any(len(title & other) / max(1, len(title | other)) >= 0.6 for other in fulltext_titles):
-            print(f"[documents] {paper.id}: même étude qu'un texte intégral déjà obtenu : résumé non utilisé", file=sys.stderr)
-            continue
-        documents.append(SourceDocument(paper_id=paper.id, title=paper.title, pages=[paper.abstract]))
-    return documents
-
-
-# ---------------------------------------------------------------------------
-# TD05 + TD06 : RAG agentique par (RQ, document) → preuves vérifiées
-# ---------------------------------------------------------------------------
-
-# Découpage pour l'extraction de preuves. Avec 400 caractères (défaut du TD05), la plupart des
-# phrases d'article étaient coupées entre deux chunks et leur citation ne pouvait plus être vérifiée.
-EVIDENCE_CHUNK_SIZE = 1200
-EVIDENCE_CHUNK_OVERLAP = 200
-EVIDENCE_TOP_K = 3
-# Une citation de moins de N mots (« For each metric… ») n'est pas une preuve exploitable.
-MIN_QUOTE_WORDS = 8
-
-FacetProvider = Callable[[str, str], "list[EvidenceFacet]"]
-
-
-class EvidenceFacetList(BaseModel):
-    facets: list[EvidenceFacet] = Field(min_length=1, max_length=4)
-
-
-def default_facet_provider(rq_id: str, question: str) -> list[EvidenceFacet]:
-    """Deux facettes génériques d'extraction SLR, en anglais (corpus anglophone).
-
-    Ce sont des critères de couverture *génériques* : ils ne disent rien de la
-    pertinence scientifique. En mode live, le LLM propose des facettes propres à la RQ.
-    """
-    prefix = rq_id.lower()
-    return [
-        EvidenceFacet(
-            id=f"{prefix}_results",
-            label="Résultats rapportés",
-            keywords=["recall", "precision", "sensitivity", "accuracy", "f1", "error", "improvement", "reduction"],
-            query_hint="reported recall precision accuracy results",
-        ),
-        EvidenceFacet(
-            id=f"{prefix}_practice",
-            label="Méthodes, contrôle humain ou limites",
-            keywords=["human", "oversight", "limitation", "validation", "prompt", "strategy", "cost", "bias"],
-            query_hint="human oversight limitations prompting strategies cost",
-        ),
-    ]
-
-
-def renumber_facets(rq_id: str, facets: list[EvidenceFacet]) -> list[EvidenceFacet]:
-    """Identifiants de facettes générés par le CODE (`rq1_f1`, `rq1_f2`…), jamais par le LLM :
-    sinon `rq2_r1` et `rq2_f1` coexistent et la couverture / le replanning comparent des noms différents."""
-    return [facet.model_copy(update={"id": f"{rq_id.lower()}_f{i}"}) for i, facet in enumerate(facets, 1)]
-
-
-def build_llm_facet_provider(model) -> FacetProvider:
-    structured = model.with_structured_output(EvidenceFacetList)
-
-    def provide(rq_id: str, question: str) -> list[EvidenceFacet]:
-        prompt = (
-            "Pour extraire des preuves d'articles scientifiques ANGLAIS, propose 2 à 4 "
-            "facettes à couvrir pour répondre à la question. Chaque facette : id snake_case "
-            f"préfixé par '{rq_id.lower()}_', label, mots-clés anglais, requête conseillée en anglais.\n"
-            f"Question : {question}"
-        )
-        try:
-            facets = EvidenceFacetList.model_validate(structured.invoke(prompt)).facets
-        except ValueError:
-            return default_facet_provider(rq_id, question)
-        return renumber_facets(rq_id, facets)
-
-    return provide
-
-
-def hybrid_decider(llm_decider: Callable[[AdaptiveRAGState], RetrievalAction]):
-    """Le programme lance la 1re recherche lexicale ; le LLM décide ensuite (TD06)."""
-
-    def decide(state: AdaptiveRAGState) -> RetrievalAction:
-        if state.iteration == 0:
-            return controlled_decider(state)
-        try:
-            return llm_decider(state)
-        except ValueError:
-            return controlled_decider(state)
-
-    return decide
-
-
-@dataclass
-class EvidenceOutcome:
-    items: list[EvidenceItem]
-    rejected: list[dict]
-    traces: list[dict]
-    facets_by_rq: dict[str, list[EvidenceFacet]]
-    errors: list[dict] = field(default_factory=list)  # échecs isolés (facettes, couples) ; le stage continue
-
-
-CONTEXT_BLOCK = re.compile(r"\[PAPER (?P<paper>[^\]]+)\] \[CHUNK (?P<chunk>[^\]]+)\] \[PAGE (?P<page>\d+)\]\n", re.S)
-
-
-def grounded_extractor(extractor):
-    """Corrige la PROVENANCE d'une preuve proposée par le LLM, jamais son contenu.
-
-    Un petit modèle recopie mal `chunk_id` / `page` (« Chunk inconnu dans le contexte » rejetait
-    15 preuves sur 15). On retrouve donc le chunk qui contient réellement la citation et on
-    réécrit paper_id / chunk_id / page depuis le contexte. Si la citation n'apparaît dans AUCUN
-    chunk du contexte, la proposition est laissée telle quelle et la vérification la rejette.
-    """
-
-    def ground(proposal, context: str):
-        quote = match_key(proposal.supporting_quote)
-        if not quote:
-            return proposal
-        marks = list(CONTEXT_BLOCK.finditer(context))
-        for i, mark in enumerate(marks):
-            end = marks[i + 1].start() if i + 1 < len(marks) else len(context)
-            if quote in match_key(context[mark.end():end]):
-                return proposal.model_copy(
-                    update={"paper_id": mark["paper"], "chunk_id": mark["chunk"], "page": int(mark["page"])}
-                )
-        return proposal
-
-    def extract(question: str, context: str):
-        result = extractor(question, context)
-        if isinstance(result, (list, tuple)):
-            return [ground(proposal, context) for proposal in result]
-        return ground(result, context)
-
-    return extract
-
-
-def rq_retrieval_queries(questions, query_plan: QueryPlan | None = None, concepts: dict | None = None) -> dict[str, list[str]]:
-    """Requêtes de retrieval en anglais pour chaque RQ, quelle que soit la langue de la RQ.
-
-    Le corpus est anglais, alors qu'une RQ peut être rédigée en français. Le plan de requêtes contient
-    déjà, pour chaque RQ, des concepts aux termes anglais : on en fait deux requêtes (concepts essentiels,
-    puis les autres). Sans plan (repli historique), les termes anglais dérivés du sujet servent à toutes
-    les RQ. La RQ elle-même reste la première requête de l'agent : rien n'est perdu si elle est en anglais.
-    """
-    queries: dict[str, list[str]] = {}
-    if query_plan is not None:
-        for rq_plan in query_plan.rq_plans:
-            essential = [c for c in rq_plan.concepts if c.role.value == "essential"]
-            others = [c for c in rq_plan.concepts if c.role.value != "essential"]
-            queries[rq_plan.rq_id] = [
-                " ".join(dict.fromkeys(term for c in group for term in [c.label, *c.terms, *c.specialized_terms]))
-                for group in (essential, others) if group
-            ]
-    elif concepts:
-        shared = " ".join(dict.fromkeys(term for terms in concepts.values() for term in terms))
-        queries = {q.identifier: [shared] for q in questions} if shared else {}
-    return queries
-
-
-def evidence_tools(embeddings, extra_queries: list[str] | None = None, retrieval: RetrievalConfig | None = None,
-                   rerank_query: str | None = None) -> dict:
-    """Outils de retrieval du RAG agentique (mêmes noms que le TD06, `lexical` et `semantic`).
-
-    - `lexical` (1re recherche) : BM25 (mots vides FR/EN retirés, accents neutralisés, racinisation
-      légère) sur la requête de l'agent complétée par `extra_queries` (termes anglais du plan, requêtes
-      des facettes), classements fusionnés par RRF. Avec `retrieval.hybrid`, les classements DENSES des
-      mêmes requêtes entrent dans la même fusion (recherche hybride ; le nom TD06 est conservé) ;
-    - `semantic` : embeddings injectés (denses si disponibles, sinon hachage) sur la requête ciblée ;
-    - `retrieval.reranker` / `retrieval.mmr_lambda` : reranking cross-encoder (avec `rerank_query`, la RQ)
-      puis diversité, appliqués aux deux outils.
-    Score pondéré par la section du chunk ; ramené à [0, 1] pour que la fusion des cycles soit cohérente.
-    """
-    extra = list(extra_queries or [])
-    config = retrieval or RetrievalConfig()
-    dense = bool(getattr(embeddings, "dense", False))
-
-    def lexical(chunks, query, k):
-        return configured_retrieve(chunks, [query, *extra], k, embeddings=embeddings, config=config,
-                                   weights=section_weights(chunks), rerank_query=rerank_query or query,
-                                   use_dense=config.hybrid and dense)
-
-    def semantic(chunks, query, k):
-        if not dense and config.reranker is None and config.mmr_lambda is None:
-            return embedding_retrieve(chunks, query, embeddings, k, section_weights(chunks))
-        return configured_retrieve(chunks, [query], k, embeddings=embeddings, config=config,
-                                   weights=section_weights(chunks), rerank_query=rerank_query or query,
-                                   use_bm25=not dense, use_dense=dense)
-
-    return {"lexical": lexical, "semantic": semantic}
-
-
-def document_chunks(doc, chunk_size: int = EVIDENCE_CHUNK_SIZE, chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP) -> list:
-    """Texte d'un document → chunks du RAG (aussi utilisé par le banc d'évaluation).
-
-    En-têtes de page et bibliographie retirés AVANT le découpage : sinon le retrieval remontait
-    des listes de références et le modèle citait le titre d'un autre article."""
-    pages = prepare_pages_for_evidence(doc.pages)
-    # Fenêtres de phrases entières (rag/chunking.py) : plus aucune phrase coupée entre deux chunks.
-    return chunk_sentences(doc.paper_id, pages, max_chars=chunk_size, overlap_chars=chunk_overlap)
-
-
-MAX_EVIDENCE_PER_PAIR = 2  # live : jusqu'à 2 phrases par couple (RQ, étude), choisies en UN appel LLM
-
-
-def _as_proposals(result) -> list[ProposedEvidence]:
-    """L'extracteur renvoie une proposition (TD05) ou une liste (plusieurs phrases choisies en un appel)."""
-    return list(result) if isinstance(result, (list, tuple)) else [result]
-
-
-def _rejection(rq_id: str, paper_id: str, status: str, reason: str, chunk_id: str, quote: str = "") -> dict:
-    return {"rq_id": rq_id, "paper_id": paper_id, "status": status, "reason": reason,
-            "chunk_id": chunk_id, "quote": quote[:400]}
-
-
-def extract_pair_evidence(
-    rq_id: str, paper_id: str, question: str, selected_chunks: list[dict], extractor, *,
-    min_quote_words: int = MIN_QUOTE_WORDS, max_evidence: int = 1, used_quotes: dict[str, str] | None = None,
-    hidden_quotes: set[str] | None = None, review_policy=None,
-) -> tuple[list, list[dict]]:
-    """Extraction + vérification pour un couple (RQ, étude) → (preuves vérifiées, propositions écartées).
-
-    - `hidden_quotes` (clés `match_key`) : phrases retirées du contexte montré au modèle (réparation
-      demandée par le contrôle qualité : on cherche une AUTRE phrase). La vérification, elle, se fait
-      toujours sur les chunks d'origine.
-    - `used_quotes` : phrases déjà retenues pour une autre RQ. Si le couple a d'autres preuves vérifiées,
-      la phrase réutilisée est écartée (statut `duplicate`) ; sinon UNE phrase partagée est gardée :
-      une même phrase peut répondre à deux RQ.
-    - Citation presque exacte (`human_review`) : la phrase EXACTE la plus proche de la source est retrouvée.
-      `review_policy` (humain dans la boucle) peut la trancher sans redemander (décision humaine mémorisée,
-      ou RAG fiable sur ce type de cas) ; sinon le cas part dans la file de validation humaine.
-    """
-    context = build_context(_without_sentences(selected_chunks, hidden_quotes) if hidden_quotes else selected_chunks)
-    proposals = [p for p in _as_proposals(extractor(question, context)) if p.supporting_quote.strip()]
-    first_chunk = selected_chunks[0]["chunk_id"]
-    if not proposals:
-        # Le modèle a jugé qu'aucune phrase ne répond : c'est une ABSTENTION légitime,
-        # pas un échec de vérification. On la compte à part.
-        return [], [_rejection(rq_id, paper_id, "no_evidence",
-                               "Aucune phrase pertinente dans les passages retrouvés (abstention du modèle).", first_chunk)]
-    verified_list, refused = [], []
-    seen: set[str] = set()
-    for proposal in proposals:
-        verified = verify_evidence(proposal, selected_chunks)
-        key = match_key(verified.supporting_quote)
-        if key in seen:
-            continue
-        seen.add(key)
-        if verified.status == "human_review":
-            sentence, similarity = closest_sentence(verified.supporting_quote, selected_chunks, verified.chunk_id)
-            decision, by = review_policy.near_quote(question, sentence, similarity) if review_policy and sentence else (None, "")
-            if decision == "accept":
-                chunk = next((c for c in selected_chunks if match_key(sentence) in match_key(c["text"])), None)
-                verified_list.append(verified.model_copy(update={
-                    "supporting_quote": sentence, "status": "verified",
-                    "chunk_id": chunk["chunk_id"] if chunk else verified.chunk_id, "page": chunk["page"] if chunk else verified.page,
-                    "verification_reason": f"Citation presque exacte acceptée ({by}) : phrase exacte de la source."}))
-                continue
-            entry = _rejection(rq_id, paper_id, "rejected" if decision == "reject" else "human_review",
-                               f"Citation presque exacte rejetée ({by})." if decision == "reject" else verified.verification_reason,
-                               verified.chunk_id, verified.supporting_quote)
-            refused.append({**entry, "source_sentence": sentence, "similarity": round(similarity, 3), "page": verified.page})
-        elif verified.status != "verified":
-            refused.append(_rejection(rq_id, paper_id, verified.status, verified.verification_reason,
-                                      verified.chunk_id, verified.supporting_quote))
-        elif len(verified.supporting_quote.split()) < min_quote_words:
-            refused.append(_rejection(rq_id, paper_id, "rejected",
-                                      f"Citation trop courte (< {min_quote_words} mots) pour constituer une preuve.",
-                                      verified.chunk_id, verified.supporting_quote))
-        else:
-            verified_list.append(verified)
-    used = used_quotes or {}
-    fresh = [v for v in verified_list if used.get(match_key(v.supporting_quote), rq_id) == rq_id]
-    kept = fresh[:max_evidence] if fresh else verified_list[:1]  # une seule phrase partagée, au plus
-    for v in verified_list:
-        if v not in kept and v not in fresh:
-            refused.append(_rejection(rq_id, paper_id, "duplicate",
-                                      f"Phrase déjà retenue pour {used[match_key(v.supporting_quote)]} ; une autre preuve est disponible.",
-                                      v.chunk_id, v.supporting_quote))
-    return kept, refused
-
-
-def closest_sentence(quote: str, chunks: list[dict], chunk_id: str = "") -> tuple[str, float]:
-    """Phrase EXACTE de la source la plus proche d'une citation presque exacte, et sa similarité (0-1)."""
-    pool = [c for c in chunks if c["chunk_id"] == chunk_id] or chunks
-    target = match_key(quote)
-    best, score = "", 0.0
-    for chunk in pool:
-        for sentence in split_sentences(chunk["text"]):
-            ratio = partial_ratio(target, match_key(sentence))
-            if ratio > score:
-                best, score = sentence, ratio
-    return best, score
-
-
-def _without_sentences(chunks: list[dict], hidden: set[str]) -> list[dict]:
-    """Copie des chunks sans les phrases dont la clé contient une citation masquée."""
-    result = []
-    for chunk in chunks:
-        sentences = [s for s in split_sentences(chunk["text"]) if not any(h and h in match_key(s) for h in hidden)]
-        if sentences:
-            result.append({**chunk, "text": " ".join(sentences)})
-    return result or chunks
-
-
-def to_evidence_item(evidence_id: str, rq, doc, verified, facets, *, paper_urls=None, paper_years=None,
-                     abstract_only=None) -> EvidenceItem:
-    return EvidenceItem(
-        id=evidence_id,
-        rq_id=rq.identifier,
-        paper_id=doc.paper_id,
-        research_question=rq.question,
-        paper_title=doc.title,
-        # Un petit modèle peut répondre « 1 » : on garde alors la citation exacte.
-        finding=verified.answer if len(verified.answer.split()) >= 4 else verified.supporting_quote,
-        text=verified.supporting_quote,
-        year=(paper_years or {}).get(doc.paper_id) or 0,
-        source="abstract" if doc.paper_id in (abstract_only or set()) else "fulltext",
-        source_url=(paper_urls or {}).get(doc.paper_id, ""),
-        # Facettes couvertes par la CITATION, pas par l'ensemble des chunks récupérés :
-        # sinon une phrase sur la charge de travail « couvrait » aussi la précision.
-        facets=evaluate_facets([{"text": verified.supporting_quote}], facets)[0],
-        page=verified.page,
-    )
-
-
-def evidence_stage(
-    documents: list[SourceDocument],
-    questions,
-    *,
-    embeddings,
-    extractor,
-    facet_provider: FacetProvider = default_facet_provider,
-    decider=controlled_decider,
-    paper_urls: dict[str, str] | None = None,
-    paper_years: dict[str, int | None] | None = None,
-    abstract_only: set[str] | None = None,
-    k: int = EVIDENCE_TOP_K,
-    max_iterations: int = 2,
-    memory_limit: int = 4,
-    chunk_size: int = EVIDENCE_CHUNK_SIZE,
-    chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP,
-    min_quote_words: int = MIN_QUOTE_WORDS,
-    retrieval_queries: dict[str, list[str]] | None = None,
-    max_evidence_per_pair: int = 1,
-    retrieval: RetrievalConfig | None = None,
-    review_policy=None,
-    failures: FailureLog | None = None,
-) -> EvidenceOutcome:
-    """Preuves vérifiées pour chaque couple (RQ, étude).
-
-    Chaque couple est une unité de travail isolée : un échec (LLM, réseau, quota) après les nouvelles
-    tentatives marque le couple `error` sans perdre les autres. Après plusieurs échecs d'affilée, le
-    disjoncteur de `failures` s'ouvre et les couples restants sont marqués `skipped` (non tentés).
-    Un fournisseur de facettes en échec bascule sur les facettes génériques.
-    """
-    failures = failures if failures is not None else FailureLog()
-    used_quotes: dict[str, str] = {}  # clé de citation -> RQ qui l'a retenue la première
-    items: list[EvidenceItem] = []
-    rejected: list[dict] = []
-    traces: list[dict] = []
-    facets_by_rq: dict[str, list[EvidenceFacet]] = {}
-    total = len(list(questions)) * len(documents)
-    done = 0
-    for rq in questions:
-        try:
-            facets = facet_provider(rq.identifier, rq.question)
-        except Exception as exc:  # noqa: BLE001 - repli local : facettes génériques
-            failures.record("facets", exc, counts=False, rq_id=rq.identifier)
-            facets = default_facet_provider(rq.identifier, rq.question)
-        facets_by_rq[rq.identifier] = facets
-        # Requêtes complémentaires : termes anglais du plan + requête conseillée de chaque facette.
-        extra = [*(retrieval_queries or {}).get(rq.identifier, []), *(f.query_hint for f in facets)]
-        tools = evidence_tools(embeddings, extra, retrieval, rerank_query=rq.question)
-        for doc in documents:
-            done += 1
-            print(f"[preuves] {done}/{total} : {rq.identifier} × {doc.paper_id}", file=sys.stderr, flush=True)
-            chunks = document_chunks(doc, chunk_size, chunk_overlap)
-            if not chunks:
-                continue
-            # Trace du couple, lue par le rapport et l'interface (suivi du RAG : sélection, rejets, causes).
-            trace = {
-                "rq_id": rq.identifier,
-                "paper_id": doc.paper_id,
-                "source": "abstract" if doc.paper_id in (abstract_only or set()) else "fulltext",
-                "chunks_total": len(chunks),
-                "retrieval_calls": 0,
-                "proposals": 0, "evidence_ids": [], "outcome": "no_passage",
-            }
-            traces.append(trace)
-            if failures.tripped:
-                trace.update(outcome="skipped", error="Non tenté : erreurs répétées sur les couples précédents.")
-                continue
-            try:
-                state = run_adaptive_retrieval(
-                    rq.question, facets, chunks, tools, decider, k=k,
-                    max_iterations=max_iterations, memory_limit=memory_limit,
-                )
-                trace.update({
-                    "status": state.status,
-                    "retrieval_calls": state.retrieval_calls,
-                    "searches": [{"tool": e.tool, "query": e.query[:200], "found": e.found} for e in state.trace],
-                    "covered_facets": state.covered_facets,
-                    "missing_facets": state.missing_facets,
-                    "selected": [{"chunk_id": c["chunk_id"], "page": c["page"], "section": c.get("section", ""),
-                                  "score": round(c.get("retrieval_score", 0.0), 3)} for c in state.selected_chunks],
-                })
-                if not state.selected_chunks:
-                    failures.success()
-                    continue
-                kept, refused = extract_pair_evidence(
-                    rq.identifier, doc.paper_id, rq.question, state.selected_chunks, extractor,
-                    min_quote_words=min_quote_words, max_evidence=max_evidence_per_pair, used_quotes=used_quotes,
-                    review_policy=review_policy,
-                )
-            except Exception as exc:  # noqa: BLE001 - échec isolé au couple : les autres continuent
-                entry = failures.record("evidence", exc, rq_id=rq.identifier, paper_id=doc.paper_id)
-                trace.update(outcome="error", error=entry["error"])
-                continue
-            failures.success()
-            rejected += refused
-            sections = {c["chunk_id"]: c.get("section", "") for c in state.selected_chunks}
-            for verified in kept:
-                used_quotes.setdefault(match_key(verified.supporting_quote), rq.identifier)
-                items.append(
-                    to_evidence_item(f"E{len(items) + 1}", rq, doc, verified, facets, paper_urls=paper_urls,
-                                     paper_years=paper_years, abstract_only=abstract_only)
-                )
-                trace["evidence_ids"].append(items[-1].id)
-                trace.setdefault("evidence_sections", []).append(sections.get(verified.chunk_id, ""))
-            trace["proposals"] = len(kept) + sum(r["status"] != "no_evidence" for r in refused)
-            trace["outcome"] = ("evidence" if kept else "abstained" if any(r["status"] == "no_evidence" for r in refused)
-                                else "rejected")
-            trace["causes"] = [{"status": r["status"], "reason": r["reason"]} for r in refused]
-    return EvidenceOutcome(items, rejected, traces, facets_by_rq, failures.entries)
-
-
-def make_evidence_repairer(
-    documents: list[SourceDocument],
-    questions,
-    evidence: list[EvidenceItem],
-    *,
-    embeddings,
-    extractor,
-    facets_by_rq: dict[str, list[EvidenceFacet]],
-    decider=controlled_decider,
-    retrieval_queries: dict[str, list[str]] | None = None,
-    paper_urls: dict[str, str] | None = None,
-    paper_years: dict[str, int | None] | None = None,
-    abstract_only: set[str] | None = None,
-    k: int = EVIDENCE_TOP_K,
-    max_iterations: int = 2,
-    memory_limit: int = 4,
-    chunk_size: int = EVIDENCE_CHUNK_SIZE,
-    chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP,
-    min_quote_words: int = MIN_QUOTE_WORDS,
-    retrieval: RetrievalConfig | None = None,
-) -> Callable[[dict], EvidenceItem | None]:
-    """Réparation `quality→rag` : une NOUVELLE recherche pour une affirmation que Quality juge non soutenue.
-
-    Même étude, même RQ, contexte élargi (k et mémoire doublés) ; les phrases déjà retenues pour ce couple
-    sont masquées dans le contexte montré au modèle, qui doit donc en proposer une autre. La nouvelle
-    citation passe par la même vérification mot pour mot. Un appel d'extraction par affirmation signalée.
-    """
-    documents_by_id = {doc.paper_id: doc for doc in documents}
-    questions_by_id = {q.identifier: q for q in questions}
-    evidence_by_id = {item.id: item for item in evidence}
-
-    def repair(claim: dict) -> EvidenceItem | None:
-        old = [evidence_by_id[eid] for eid in claim.get("evidence_ids", []) if eid in evidence_by_id]
-        rq = questions_by_id.get(claim.get("rq_id", ""))
-        if not old or rq is None or (doc := documents_by_id.get(old[0].paper_id)) is None:
-            return None
-        chunks = document_chunks(doc, chunk_size, chunk_overlap)
-        if not chunks:
-            return None
-        facets = facets_by_rq.get(rq.identifier, [])
-        extra = [*(retrieval_queries or {}).get(rq.identifier, []), *(f.query_hint for f in facets)]
-        state = run_adaptive_retrieval(
-            rq.question, facets, chunks, evidence_tools(embeddings, extra, retrieval, rerank_query=rq.question), decider,
-            k=2 * k, max_iterations=max_iterations, memory_limit=2 * memory_limit,
-        )
-        if not state.selected_chunks:
-            return None
-        hidden = {match_key(item.text) for item in evidence
-                  if item.paper_id == doc.paper_id and item.rq_id == rq.identifier}
-        hidden |= {match_key(item.text) for item in old}
-        kept, _ = extract_pair_evidence(
-            rq.identifier, doc.paper_id, rq.question, state.selected_chunks, extractor,
-            min_quote_words=min_quote_words, max_evidence=1, hidden_quotes=hidden,
-        )
-        kept = [v for v in kept if match_key(v.supporting_quote) not in hidden]
-        if not kept:
-            return None
-        return to_evidence_item("E0", rq, doc, kept[0], facets, paper_urls=paper_urls,
-                                paper_years=paper_years, abstract_only=abstract_only)
-
-    return repair
-
-
-# ---------------------------------------------------------------------------
-# TD07 : Plan-and-Execute → note de synthèse
-# ---------------------------------------------------------------------------
-
-
-def rag_payload(outcome: EvidenceOutcome) -> dict:
-    """Preuves, rejets et traces au format de `slr_evidence.json` (lu par le rapport et l'interface)."""
-    return {"evidence": [e.model_dump() for e in outcome.items], "rejected": outcome.rejected, "traces": outcome.traces,
-            "errors": outcome.errors}
-
-
-def make_rule_based_planner(facets_by_rq: dict[str, list[EvidenceFacet]]):
-    """Planner déterministe générique (remplace controlled_planner, lié à E1..E8)."""
-
-    def planner(strategy: str, objective: str, evidence: list[EvidenceItem]) -> PlanCandidate:
-        rqs = sorted({item.rq_id for item in evidence})
-        preferred = [rq for rq in STRATEGY_RQ_ORDER[strategy] if rq in rqs]
-        order = preferred + [rq for rq in rqs if rq not in preferred]
-        steps: list[PlanStep] = []
-        for index, rq in enumerate(order):
-            items = [item for item in evidence if item.rq_id == rq]
-            wanted = [f.id for f in facets_by_rq.get(rq, [])] or sorted({f for item in items for f in item.facets})
-            if strategy == "tot":
-                depends = [] if index < 2 else [steps[0].id, steps[1].id]
-            else:
-                depends = [steps[-1].id] if steps else []
-            steps.append(
-                PlanStep(
-                    id=f"S{index + 1}",
-                    rq_id=rq,
-                    objective=f"Synthétiser les preuves vérifiées pour {rq}.",
-                    evidence_ids=[item.id for item in items],
-                    required_facets=wanted or ["any"],
-                    depends_on=depends,
-                )
-            )
-        return PlanCandidate(
-            strategy=strategy,
-            objective=objective,
-            steps=steps,
-            reasoning_summary=[f"Ordre {strategy} : {' → '.join(order)}"],
-            explored_alternatives=["organisation par RQ", "par étude", "par risque"] if strategy == "tot" else [],
-            llm_calls=0,
-        )
-
-    return planner
-
-
-def resilient_planner(llm_planner, fallback_planner, on_fallback: Callable[[str, Exception], None] | None = None):
-    """Un plan LLM inutilisable (même après réparation des dépendances) ne doit pas faire échouer toute l'analyse :
-    la stratégie concernée bascule sur le planificateur à règles, et le repli est signalé."""
-
-    def planner(strategy: str, objective: str, evidence: list[EvidenceItem]) -> PlanCandidate:
-        try:
-            return llm_planner(strategy, objective, evidence)
-        except Exception as exc:  # noqa: BLE001 - plan invalide, sortie structurée refusée, quota…
-            if on_fallback:
-                on_fallback(strategy, exc)
-            return fallback_planner(strategy, objective, evidence)
-
-    return planner
-
-
-def limitation_replanner(plan: PlanCandidate, failed_step: PlanStep, available_facets: set[str]) -> PlanCandidate:
-    """Replanning générique : on n'invente aucune preuve, on explicite la limite."""
-    revised = []
-    for step in plan.steps:
-        if step.id != failed_step.id:
-            revised.append(step)
-            continue
-        supported = [facet for facet in step.required_facets if facet in available_facets]
-        revised.append(
-            step.model_copy(
-                update={
-                    "objective": f"Synthétiser ce que les preuves étayent pour {step.rq_id} et signaler explicitement les aspects non couverts.",
-                    "required_facets": supported or step.required_facets[:1],
-                    "mode": "limitation",
-                }
-            )
-        )
-    return plan.model_copy(update={"steps": revised})
-
-
-@dataclass
-class SynthesisOutcome:
-    comparisons: list[dict]
-    chosen_strategy: str
-    classic: ExecutionResult
-    adaptive: ExecutionResult
-
-
-def synthesis_stage(evidence, planner, replanner, objective: str, max_revisions: int | None = None) -> SynthesisOutcome:
-    required = {item.rq_id for item in evidence}
-    comparisons = compare_planning_strategies(planner, objective, evidence, required)
-    valid = [c for c in comparisons if c["metrics"].valid]
-    if not valid:
-        raise ValueError("Aucun plan valide : " + "; ".join(e for c in comparisons for e in c["metrics"].errors))
-    best = max(valid, key=lambda c: (c["metrics"].rq_coverage, c["metrics"].consistency, c["metrics"].section_coverage))
-    plan = best["plan"]
-    # une étape peut être révisée une fois : budget = (échec + reprise) par étape + marge
-    max_revisions = len(plan.steps) if max_revisions is None else max_revisions
-    budget = 2 * len(plan.steps) + 2
-    classic = run_classic(plan, evidence, required, max_retries=1, max_actions=budget)
-    adaptive = run_with_replanning(plan, evidence, required, replanner, max_revisions=max_revisions, max_actions=budget)
-    return SynthesisOutcome(comparisons, best["strategy"], classic, adaptive)
+from slrresearch.pipeline.stages.search import (  # noqa: F401 - réexport (tests, scripts, monkeypatch)
+    NOISE_TITLE,
+    RQ_ENGINE,
+    RQ_RESULTS_BUDGET,
+    TOPIC_QUERY_LIMIT,
+    clean_title,
+    dedupe_papers,
+    planned_searches,
+    search_stage,
+    select_rq_queries,
+    sequential_policy,
+    state_to_artifact,
+)
+from slrresearch.pipeline.stages.screening import (  # noqa: F401 - réexport (tests, scripts, monkeypatch)
+    Arbiter,
+    ScreeningOutcome,
+    ScriptedArbiter,
+    _screen_all_with_llm,
+    console_arbiter,
+    pending_arbiter,
+    screening_stage,
+)
+from slrresearch.pipeline.stages.documents import (  # noqa: F401 - réexport (tests, scripts, monkeypatch)
+    ABSTRACT_MIN_WORDS,
+    Fetcher,
+    PDF_HEADERS,
+    PDF_META,
+    _try_pdf,
+    abstract_fallback_documents,
+    documents_stage,
+    http_pdf_fetcher,
+    open_access_pdf_urls,
+    pages_fingerprint,
+)
+from slrresearch.pipeline.stages.evidence import (  # noqa: F401 - réexport (tests, scripts, monkeypatch)
+    CONTEXT_BLOCK,
+    EVIDENCE_CHUNK_OVERLAP,
+    EVIDENCE_CHUNK_SIZE,
+    EVIDENCE_TOP_K,
+    EvidenceFacetList,
+    EvidenceOutcome,
+    FacetProvider,
+    MAX_EVIDENCE_PER_PAIR,
+    MIN_QUOTE_WORDS,
+    _as_proposals,
+    _rejection,
+    _without_sentences,
+    build_llm_facet_provider,
+    closest_sentence,
+    default_facet_provider,
+    document_chunks,
+    evidence_stage,
+    evidence_tools,
+    extract_pair_evidence,
+    grounded_extractor,
+    hybrid_decider,
+    make_evidence_repairer,
+    rag_payload,
+    renumber_facets,
+    rq_retrieval_queries,
+    to_evidence_item,
+)
+from slrresearch.pipeline.stages.synthesis import (  # noqa: F401 - réexport (tests, scripts, monkeypatch)
+    SynthesisOutcome,
+    limitation_replanner,
+    make_rule_based_planner,
+    resilient_planner,
+    synthesis_stage,
+)
+from slrresearch.pipeline.stages.report import (  # noqa: F401 - réexport (tests, scripts, monkeypatch)
+    _demote,
+    build_slr_report,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -1375,6 +184,9 @@ class SLRComponents:
     retrieval: RetrievalConfig | None = None  # lot 2 : hybride / reranking / MMR (None = BM25 du lot 1)
     evidence_memory: int = 4  # chunks gardés par l'agent entre ses deux recherches (lot 2 : 6 en live)
     review_policy: object | None = None  # humain dans la boucle du RAG (human_feedback.ReviewPolicy) ; None = sans
+    evidence_workers: int = 1  # couples (RQ, étude) d'une même RQ traités en parallèle (live : 4, comme le screening)
+    llm_budget: object | None = None  # core/budget.CallBudget partagé par les modèles ; None = illimité
+    feedback_rounds: int = 0  # tours de recherche complémentaire autorisés (live : 2 = sélection + preuves)
 
 
 @dataclass
@@ -1469,6 +281,10 @@ def run_framing(run: RunState, sc: StageContext) -> str | None:
         run.log("TD01-02 questions", "human_required", error=str(exc))
         emit("agent_done", agent="framing", status="halted", summary="Sujet à reformuler : questions non exploitables")
         return "TD01-02 questions"
+    except Exception as exc:  # noqa: BLE001 - LLM injoignable, quota, budget : arrêt propre, rien n'est encore fait
+        run.log("TD01-02 questions", "error", error=error_text(exc))
+        emit("agent_done", agent="framing", status="halted", summary=f"Questions non générées : {type(exc).__name__}")
+        return "TD01-02 questions"
     run.questions, run.question_status, run.repair_attempts = outcome.questions, outcome.status, outcome.repair_attempts
     run.log("TD01-02 questions", outcome.status, repair_attempts=outcome.repair_attempts)
     concepts = components.concepts
@@ -1478,9 +294,15 @@ def run_framing(run: RunState, sc: StageContext) -> str | None:
         try:
             query_plan = build_query_plan(components.query_model or components.model, run.topic, outcome.questions)
             concepts = plan_screening_terms(query_plan)
-        except (QueryPlanningError, ValueError) as exc:  # repli : stratégie historique, le pipeline continue
-            emit("agent_detail", agent="framing", detail=f"Plan de requêtes par RQ indisponible ({exc}) ; requêtes historiques")
-            concepts = derive_concepts(components.model, run.topic, outcome.questions)  # appel LLM du seul repli
+        except Exception as exc:  # noqa: BLE001 - plan invalide ou appel en échec : repli sur la stratégie historique
+            emit("agent_detail", agent="framing", detail=f"Plan de requêtes par RQ indisponible ({error_text(exc, 160)}) ; requêtes historiques")
+            run.log("TD01-02 requêtes", "fallback", error=error_text(exc))
+            try:
+                concepts = derive_concepts(components.model, run.topic, outcome.questions)  # appel LLM du seul repli
+            except Exception as exc2:  # noqa: BLE001 - sans termes propres au sujet, la recherche n'a pas de sens
+                run.log("TD01-02 requêtes", "error", error=error_text(exc2))
+                emit("agent_done", agent="framing", status="halted", summary=f"Requêtes non construites : {type(exc2).__name__}")
+                return "TD01-02 requêtes"
     run.concepts = concepts
     run.plan = search_plan_stage(run.topic, outcome.questions, concepts, query_plan=query_plan)
     _write_json(sc.artifacts / "search_plan.json", run.plan)
@@ -1524,18 +346,68 @@ def run_screening(run: RunState, sc: StageContext) -> str | None:
         run.search.papers, run.topic, run.include_terms, sc.config.exclude_terms,
         llm_model=components.screening_model, arbiter=components.arbiter,
     )
+    _set_screening(run, screening)
+    if len(run.included_ids) < FEEDBACK_MIN_INCLUDED:  # trop peu d'études : recherche complémentaire
+        feedback_round(run, sc, "screening")
+        screening = run.screening
+    _write_screening(run, sc)
+    run.log("TD04 screening", "done", **screening.stats)
+    emit("agent_done", agent="screening", status="done" if run.included_ids else "halted",
+         summary=f"{len(run.included_ids)} retenus · {screening.stats['excluded']} exclus · {screening.stats['pending']} à valider")
+    save_checkpoint(sc.artifacts, run, "screening", {"stats": screening.stats, "feedback": run.feedback})
+    return None if run.included_ids else "TD04 screening"
+
+
+def _write_screening(run: RunState, sc: StageContext) -> None:
+    screening = run.screening
     _write_json(
         sc.artifacts / "screening_decisions.json",
         ScreeningArtifact(schema_version="1.0", origin="TD04", source_artifact="search_results.json", decisions=screening.records),
     )
     _write_json(sc.artifacts / "human_review_queue.json", screening.pending)
     _write_json(sc.artifacts / "screening_details.json", screening.details)
-    _set_screening(run, screening)
-    run.log("TD04 screening", "done", **screening.stats)
-    emit("agent_done", agent="screening", status="done" if run.included_ids else "halted",
-         summary=f"{len(run.included_ids)} retenus · {screening.stats['excluded']} exclus · {screening.stats['pending']} à valider")
-    save_checkpoint(sc.artifacts, run, "screening", {"stats": screening.stats})
-    return None if run.included_ids else "TD04 screening"
+
+
+def feedback_round(run: RunState, sc: StageContext, trigger: str, rq_ids: list[str] | None = None) -> list[str]:
+    """Rétroaction vers la recherche (stages/feedback.py) : nouvelle recherche ciblée, criblage des seuls
+    nouveaux articles, fusion dans les artefacts. Renvoie les identifiants des articles nouvellement retenus."""
+    components, emit = sc.components, sc.emit
+    if len(run.feedback) >= components.feedback_rounds or run.plan.query_plan is None:
+        return []
+    if any(r["trigger"] == trigger for r in run.feedback):
+        return []  # chaque déclencheur au plus une fois
+    agent = "screening" if trigger == "screening" else "evidence"
+    reason = (f"{len(run.included_ids)} étude(s) retenue(s) seulement" if trigger == "screening"
+              else f"{', '.join(rq_ids or [])} sans preuve")
+    emit("agent_detail", agent=agent, detail=f"Rétroaction : {reason} → recherche complémentaire")
+    found = feedback_search(run.plan.query_plan, run.search, components.registry, trigger=trigger, rq_ids=rq_ids)
+    entry = {"trigger": trigger, "reason": reason, "rq_ids": list(rq_ids or []),
+             "queries": found.queries if found else [], "raw_results": found.raw_results if found else 0,
+             "new_papers": len(found.new_papers) if found else 0, "new_included": [], "evidence": 0}
+    run.feedback.append(entry)
+    if found is None:
+        entry["status"] = "no_query"  # toutes les requêtes d'élargissement du plan ont déjà été lancées
+        run.log("Rétroaction recherche", "no_query", trigger=trigger, reason=reason)
+        return []
+    run.search = merge_search(run.search, found, len(run.feedback))
+    _write_json(sc.artifacts / "search_results.json", run.search)
+    run.flow.update(identified=run.search.search.raw_results, after_dedup=len(run.search.papers))
+    before = set(run.included_ids)
+    if found.new_papers:
+        extra = screening_stage(found.new_papers, run.topic, run.include_terms, sc.config.exclude_terms,
+                                llm_model=components.screening_model, arbiter=components.arbiter)
+        _set_screening(run, merge_feedback_screening(run.screening, extra))
+    entry["new_included"] = [pid for pid in run.included_ids if pid not in before]
+    entry["status"] = "done"
+    run.flow.update(feedback_rounds=len(run.feedback), feedback_new_papers=sum(r["new_papers"] for r in run.feedback))
+    run.log("Rétroaction recherche", "done", trigger=trigger, reason=reason, queries=len(found.queries),
+            new_papers=entry["new_papers"], new_included=len(entry["new_included"]))
+    emit("agent_detail", agent=agent, detail=f"Rétroaction : {entry['new_papers']} nouvel(aux) article(s), "
+                                             f"{len(entry['new_included'])} retenu(s)")
+    # L'artefact de recherche a changé : le point de reprise de la recherche suit (flux PRISMA compris).
+    save_checkpoint(sc.artifacts, run, "search", {"errors": run.search_errors},
+                    log=[e for e in run.stages if not e["stage"].startswith(("TD04", "Documents", "TD05"))])
+    return entry["new_included"]
 
 
 def _set_screening(run: RunState, screening: ScreeningOutcome) -> None:
@@ -1572,7 +444,7 @@ def run_documents(run: RunState, sc: StageContext) -> str | None:
     emit("agent_done", agent="documents", status="done" if run.documents else "halted",
          summary=f"{full} textes intégraux · {len(run.abstract_ids)} résumés seuls"
          + (f" · {len(reused)} repris du run précédent" if reused else ""))
-    save_checkpoint(sc.artifacts, run, "documents")
+    save_checkpoint(sc.artifacts, run, "documents", {"feedback": run.feedback})
     return None if run.documents else "Documents"
 
 
@@ -1622,7 +494,14 @@ def run_evidence(run: RunState, sc: StageContext) -> str | None:
         retrieval=components.retrieval, memory_limit=components.evidence_memory,
         review_policy=components.review_policy,
         failures=FailureLog(on_failure=sc.failure_event("evidence")),
+        max_workers=components.evidence_workers,
     )
+    covered = {e.rq_id for e in evid.items}
+    uncovered = [q for q in run.questions if q.identifier not in covered]
+    if uncovered:
+        new_ids = feedback_round(run, sc, "evidence", [q.identifier for q in uncovered])
+        if run.feedback and run.feedback[-1]["trigger"] == "evidence" and run.feedback[-1]["status"] == "done":
+            evid = _evidence_after_feedback(run, sc, evid, uncovered, new_ids)
     run.evidence = evid
     run.evidence_payload = {"required_rqs": sorted({e.rq_id for e in evid.items}), **rag_payload(evid)}
     _write_json(sc.artifacts / "slr_evidence.json", run.evidence_payload)
@@ -1645,6 +524,43 @@ def run_evidence(run: RunState, sc: StageContext) -> str | None:
     return None if evid.items else "TD05-06 preuves"
 
 
+def _evidence_after_feedback(run: RunState, sc: StageContext, evid, uncovered: list, new_ids: list[str]):
+    """Après une recherche complémentaire : sélection réécrite ; articles retenus téléchargés, puis RAG pour
+    les seules RQ sans preuve. Les points de reprise de la sélection et des documents sont toujours réécrits."""
+    components = sc.components
+    _write_screening(run, sc)
+    new_docs = []
+    if new_ids:
+        by_id = run.papers_by_id
+        manifest, pages = documents_stage([by_id[i] for i in new_ids], components.fetcher, fixture=components.fixture)
+        old_pages = json.loads((sc.artifacts / "extracted_pages.json").read_text(encoding="utf-8"))
+        _write_json(sc.artifacts / "document_manifest.json", merge_manifest(run.manifest, manifest))
+        _write_json(sc.artifacts / "extracted_pages.json", {**old_pages, **pages})
+        _load_documents(run, sc.artifacts)
+        new_docs = [d for d in run.documents if d.paper_id in set(new_ids)]
+    entry = run.feedback[-1]
+    if new_docs:
+        extra = evidence_stage(
+            new_docs, uncovered, embeddings=components.embeddings, extractor=components.extractor,
+            facet_provider=components.facet_provider, decider=components.decider, **_paper_fields(run),
+            chunk_size=components.chunk_size, chunk_overlap=components.chunk_overlap,
+            min_quote_words=components.min_quote_words, k=components.top_k,
+            retrieval_queries=run.retrieval_queries, max_evidence_per_pair=components.evidence_per_pair,
+            retrieval=components.retrieval, memory_limit=components.evidence_memory,
+            review_policy=components.review_policy, failures=FailureLog(on_failure=sc.failure_event("evidence")),
+            max_workers=components.evidence_workers, known_facets=evid.facets_by_rq,
+        )
+        entry["evidence"] = len(extra.items)
+        evid = merge_evidence(evid, extra)
+    entry["documents"] = len(new_docs)
+    run.log("Rétroaction preuves", "done", documents=len(new_docs), evidence=entry["evidence"])
+    # Recherche, sélection et documents ont changé : leurs points de reprise suivent.
+    upstream = [e for e in run.stages if not e["stage"].startswith("TD05")]
+    save_checkpoint(sc.artifacts, run, "screening", {"stats": run.screening.stats, "feedback": run.feedback}, log=upstream)
+    save_checkpoint(sc.artifacts, run, "documents", {"feedback": run.feedback}, log=upstream)
+    return evid
+
+
 def run_synthesis(run: RunState, sc: StageContext) -> str | None:
     """Synthèse (TD07) puis contrôle qualité avec réparations routées (TD08)."""
     components, emit, evid, flow = sc.components, sc.emit, run.evidence, run.flow
@@ -1652,7 +568,7 @@ def run_synthesis(run: RunState, sc: StageContext) -> str | None:
     covered_rqs = {e.rq_id for e in evid.items}
     rule_planner = make_rule_based_planner(evid.facets_by_rq)
     fallbacks: list[str] = []
-    if components.use_llm_planner and {"RQ1", "RQ2", "RQ3"} <= covered_rqs:
+    if components.use_llm_planner and covered_rqs:  # N RQ couvertes (plus seulement RQ1–RQ3)
         def note_fallback(strategy: str, exc: Exception) -> None:
             fallbacks.append(strategy)
             emit("agent_detail", agent="synthesis", detail=f"Plan « {strategy} » du modèle invalide : plan à règles utilisé")
@@ -1749,6 +665,10 @@ def restore_stages(run: RunState, checkpoint: dict, artifacts: Path, stages: tup
         run.included_ids = [r.paper_id for r in decisions.decisions if r.final_decision == "include"]
     if "documents" in data:
         _load_documents(run, artifacts)
+    for stage in reversed(stages):
+        if "feedback" in data.get(stage, {}):
+            run.feedback = list(data[stage]["feedback"])
+            break
     last = checkpoint["stages"][stages[-1]]
     run.flow.update(last["flow"])
     run.stages.extend(last["log"])
@@ -1766,6 +686,7 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
             except Exception:  # noqa: BLE001 - le suivi ne doit jamais faire échouer une analyse
                 pass
 
+    run.on_log = lambda entry: emit("stage_log", **entry)  # même journal dans slr_run.json et events.jsonl
     sc = StageContext(config, components, artifacts, emit)
     start = 0
     if config.resume_from is not None:
@@ -1796,7 +717,7 @@ def _finish(run: RunState, config: SLRConfig, components: SLRComponents, artifac
     report = build_slr_report(run, synthesis, evidence)
     report_path = config.workdir / "slr_report.md"
     report_path.write_text(report, encoding="utf-8")
-    emit("run_done", halted_at=halted_at)
+    emit("run_done", halted_at=halted_at, flow=run.flow)  # bilan chiffré final dans le journal d'événements
     _write_json(artifacts / "slr_run.json", {
         "topic": config.topic, "mode": components.mode, "halted_at": halted_at, "flow": run.flow, "stages": run.stages,
         "provenance": {
@@ -1807,6 +728,7 @@ def _finish(run: RunState, config: SLRConfig, components: SLRComponents, artifac
             "embeddings": getattr(components.embeddings, "model_name", type(components.embeddings).__name__),
             "retrieval": (components.retrieval or RetrievalConfig()).label, "evidence_memory": components.evidence_memory,
             "resumed": run.resumed,
+            "llm_budget": components.llm_budget.summary() if components.llm_budget is not None else None,
         },
     })
     return SLRResult(
@@ -1814,153 +736,3 @@ def _finish(run: RunState, config: SLRConfig, components: SLRComponents, artifac
         halted_at=halted_at, flow=run.flow, stages=run.stages, report_path=report_path, report=report,
         questions=run.questions, included_ids=run.included_ids, evidence=evidence,
     )
-
-
-# ---------------------------------------------------------------------------
-# Rapport final
-# ---------------------------------------------------------------------------
-
-
-def _demote(markdown: str, levels: int = 1) -> str:
-    return "\n".join(("#" * levels + line) if line.startswith("#") else line for line in markdown.splitlines())
-
-
-def build_slr_report(run: RunState, synthesis, evidence: list[EvidenceItem]) -> str:
-    flow = run.flow
-    lines = [f"# Revue de littérature : {run.topic}", ""]
-    if run.mode == "offline":
-        lines += ["> Jeu de données de test rejoué sans LLM ni réseau : ce rapport vérifie le fonctionnement de la chaîne, pas des résultats réels.", ""]
-    if run.halted_at:
-        lines += [f"> ⚠️ **Pipeline interrompu à l'étape : {run.halted_at}.** Les sections suivantes sont absentes ou partielles.", ""]
-    if run.resumed:
-        stage = run.resumed["stage"]
-        reused = ", ".join(STAGE_LABELS[s] for s in STAGE_ORDER[:STAGE_ORDER.index(stage)])
-        lines += [f"> Analyse reprise à l'étape « {STAGE_LABELS[stage]} » du run `{run.resumed['source']}` : "
-                  f"{reused} repris tels quels (même corpus), la suite a été recalculée.", ""]
-
-    lines += ["## 1. Questions de recherche", ""]
-    for q in run.questions:
-        lines.append(f"- **{q.identifier}** — {q.question}")
-    if run.question_status:
-        lines += ["", f"Statut du contrôle de forme : `{run.question_status}`."]
-
-    plan = run.plan
-    if plan:
-        lines += ["", "## 2. Stratégie de recherche", ""]
-        if len(set(plan.queries.values())) == 1:
-            lines.append(f"- {', '.join(f'`{e}`' for e in plan.queries)} (même requête) : `{next(iter(plan.queries.values()))}`")
-        else:
-            for engine, query in plan.queries.items():
-                lines.append(f"- `{engine}` : `{query}`")
-        if plan.query_plan:
-            lines += ["", f"Requêtes dédiées aux questions de recherche (`{RQ_ENGINE}`) :", ""]
-            lines += [f"- {q.query_id} : `{q.boolean_query}`" for q in select_rq_queries(plan.query_plan)]
-        search = run.search
-        if search:
-            lines += ["", f"Sources interrogées : {', '.join(search.search.sources_attempted)} ; arrêt : `{search.search.stop_reason}`."]
-            if search.note:
-                lines.append(f"{search.note}")
-        elif run.search_errors:
-            lines += ["", "Aucun article collecté. Erreurs : " + "; ".join(run.search_errors)]
-
-    if "identified" in flow:
-        lines += ["", "## 3. Sélection des études", "", "| Étape | Nombre |", "|---|---:|"]
-        rows = [
-            ("Enregistrements identifiés (avant déduplication)", flow.get("identified")),
-            ("Après déduplication", flow.get("after_dedup")),
-            ("Criblés sur titre/résumé", flow.get("screened")),
-            ("Exclus", flow.get("excluded")),
-            ("En attente d'arbitrage humain (non inclus)", flow.get("pending_human")),
-            ("Retenus pour texte intégral", flow.get("included")),
-            ("Textes intégraux obtenus", flow.get("fulltext_retrieved")),
-            ("Textes intégraux en doublon (même PDF sous deux identifiants)", flow.get("fulltext_duplicate") or None),
-            ("Textes intégraux indisponibles", flow.get("fulltext_unavailable")),
-            ("… dont exploités via leur seul résumé", flow.get("abstract_only")),
-            ("Preuves vérifiées", flow.get("evidence_verified")),
-            ("Preuves rejetées par la vérification", flow.get("evidence_rejected")),
-            ("Couples (RQ, étude) sans phrase pertinente (abstention)", flow.get("evidence_abstained")),
-            ("Phrases déjà retenues pour une autre RQ (écartées)", flow.get("evidence_duplicates") or None),
-            ("Couples (RQ, étude) en erreur d'appel (LLM / réseau)", flow.get("evidence_errors") or None),
-            ("Couples (RQ, étude) non tentés après erreurs répétées", flow.get("evidence_skipped") or None),
-            ("Preuves de remplacement trouvées par le contrôle qualité (nouvelle recherche)", flow.get("evidence_repaired")),
-        ]
-        lines += [f"| {label} | {value} |" for label, value in rows if value is not None]
-        if run.prisma:
-            lines += ["", f"![Diagramme de flux PRISMA 2020]({run.prisma})"]
-        screening = run.screening
-        if screening:
-            s = screening.stats
-            lines += ["", f"Décisions automatiques : {s['automatic']} ; humaines : {s['human']} ; en attente : {s['pending']}."]
-            if s["llm_used"]:
-                lines.append(f"Filtre à règles et analyse LLM d'accord sur {s['ab_agreement']} article(s), en désaccord sur {s['ab_disagreement']} ; échecs d'appel LLM : {s['llm_errors']}.")
-            else:
-                lines.append("L'analyse LLM n'a pas été exécutée : seuls le filtre à règles et la validation humaine ont décidé.")
-            if screening.pending:
-                lines += ["", "Cas en attente (voir `artifacts/human_review_queue.json`) : " + ", ".join(p["paper_id"] for p in screening.pending) + "."]
-
-    if evidence:
-        lines += ["", "## 4. Extraction des preuves", "", "| Preuve | RQ | Étude | Année | Source | Facettes couvertes |", "|---|---|---|---:|---|---|"]
-        for item in evidence:
-            where = "résumé" if item.source == "abstract" else f"p. {item.page}"
-            lines.append(f"| {item.id} | {item.rq_id} | {item.paper_title} (`{item.paper_id}`) | {item.year or '—'} | {where} | {', '.join(item.facets) or '—'} |")
-        if any(item.source == "abstract" for item in evidence):
-            lines += ["", "Les preuves marquées « résumé » viennent du seul résumé : texte intégral non accessible, résultats moins détaillés."]
-        answered = {item.rq_id for item in evidence}
-        uncovered = [q.identifier for q in run.questions if q.identifier not in answered]
-        if uncovered:
-            lines += ["", "Questions SANS aucune preuve vérifiée (non répondues) : " + ", ".join(uncovered) + "."]
-
-    outcome = run.evidence
-    if outcome is not None:  # aussi quand le run s'arrête faute de preuve : c'est là qu'on en a le plus besoin
-        if not evidence:
-            lines += ["", "## 4. Extraction des preuves", "", "Aucune preuve vérifiée."]
-        search = run.search
-        titles = {p.id: p.title for p in search.papers} if search else {}
-        lines += behaviour_markdown(rag_payload(outcome), titles, repaired=flow.get("evidence_repaired", 0) or 0)
-        if run.review:
-            lines += review_markdown(*run.review)
-
-    if synthesis:
-        metrics = {(c["metrics"].rq_coverage, c["metrics"].consistency, c["metrics"].section_coverage) for c in synthesis.comparisons if c["metrics"].valid}
-        why = "métriques identiques entre stratégies valides : la première est retenue" if len(metrics) == 1 else "meilleur triplet couverture des RQ / cohérence / complétude"
-        lines += ["", "## 5. Synthèse", "", f"Stratégie de planification retenue : `{synthesis.chosen_strategy}` ({why}).", ""]
-        lines += [
-            f"- Exécution classique (plan fixe + 1 retry) : `{synthesis.classic.status}`",
-            f"- Exécution avec replanning : `{synthesis.adaptive.status}` ({synthesis.adaptive.revisions} révision(s))",
-        ]
-        step_rq = {step.id: step.rq_id for step in synthesis.adaptive.plan.steps}
-        gaps = [(step_rq.get(e.step_id, e.step_id), e.missing_facets) for e in synthesis.adaptive.trace if e.decision == "replan"]
-        if gaps:
-            lines += ["", "Aspects attendus mais non retrouvés dans les preuves (signalés comme limites, jamais inventés) :"]
-            lines += [f"- {rq} : {', '.join(missing)}" for rq, missing in gaps]
-        execution = synthesis.adaptive
-        if run.quality:  # version validée par le contrôle qualité : affirmations retirées absentes
-            execution = validated_execution(execution, run.quality.removed_evidence_ids, run.quality.kept_added_evidence)
-        lines += ["", _demote(build_report_markdown(execution, evidence), 2)]
-
-    if run.quality:
-        lines += [""] + quality_report_markdown(run.quality)
-
-    lines += [
-        "", "## 7. Limites", "",
-        "- Recherche limitée à trois bases (OpenAlex, Crossref, Semantic Scholar) et à une requête booléenne : elle n'est pas exhaustive.",
-        "- La sélection combine un filtre à règles, une analyse LLM et une validation humaine ; il n'y a pas de double évaluation indépendante.",
-        "- Aucune évaluation du risque de biais ; synthèse narrative extractive, sans méta-analyse.",
-        "- Les preuves sont des passages vérifiés dans le texte intégral ou, à défaut, dans le résumé (signalé « résumé »).",
-        "- Synthèse produite automatiquement : à relire et valider avant toute décision ou publication.",
-        "", "## 8. Traçabilité", "",
-        "Données de l'analyse dans `artifacts/` : plan de recherche, résultats de recherche, décisions de sélection, file de validation humaine, manifeste des documents, pages extraites, preuves, note de synthèse, contrôle qualité, résumé de l'exécution.",
-    ]
-    exports = run.exports
-    if exports:
-        diag = exports["diagnostic"]
-        lines += [
-            "",
-            "Références exportées dans `exports/` (BibTeX, RIS, CSV ; `references_all.*` = tous les articles, `references_included.*` = retenus) : "
-            f"{diag['total']} article(s), dont {diag['with_doi']} avec DOI, {diag['with_abstract']} avec résumé, {exports['included']} retenu(s).",
-        ]
-        if diag["duplicate_dois"]:
-            lines.append("DOI en doublon restants : " + ", ".join(f"`{d}`" for d in diag["duplicate_dois"]) + ".")
-    if run.prisma:
-        lines += ["", f"Diagramme de flux PRISMA 2020 : `{run.prisma}`."]
-    return "\n".join(lines) + "\n"

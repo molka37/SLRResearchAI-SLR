@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import threading
 from functools import lru_cache
 
 _TOKEN = re.compile(r"[a-zA-ZÀ-ÿ0-9]{2,}")
@@ -92,11 +93,13 @@ class DenseEmbeddings:
         self.cache = cache
         self.batch_size = batch_size
         self._model = model
+        self._lock = threading.Lock()  # preuves en parallèle : un seul chargement, inférence sérialisée
 
     @property
     def model(self):
-        if self._model is None:
-            self._model = load_sentence_model(self.model_name)
+        with self._lock:
+            if self._model is None:
+                self._model = load_sentence_model(self.model_name)
         return self._model
 
     def _encode(self, texts: list[str]) -> list[list[float]]:
@@ -105,8 +108,10 @@ class DenseEmbeddings:
         found = self.cache.get_many(keys) if self.cache else {}
         missing = [i for i, key in enumerate(keys) if key not in found]
         if missing:
-            vectors = self.model.encode([texts[i] for i in missing], batch_size=self.batch_size,
-                                        normalize_embeddings=True, show_progress_bar=False)
+            model = self.model
+            with self._lock:
+                vectors = model.encode([texts[i] for i in missing], batch_size=self.batch_size,
+                                       normalize_embeddings=True, show_progress_bar=False)
             fresh = {keys[i]: [float(x) for x in vector] for i, vector in zip(missing, vectors)}
             if self.cache:
                 self.cache.set_many(fresh)

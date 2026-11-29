@@ -143,3 +143,38 @@ def test_reparation_sans_nouvelle_preuve_retire_l_affirmation():
     outcome = quality_stage(_synthesis(), EVIDENCE, QUESTIONS[:2], ARTIFACTS, relevance_checker=checker,
                             evidence_repairer=lambda claim: None)
     assert [c["id"] for c in outcome.final_report["claims"]] == ["A1"] and outcome.added_evidence == []
+
+
+# --- Messages de réparation structurés ----------------------------------------------------------
+
+from slrresearch.pipeline.slr_quality import ClaimJudgeDecision, build_claim_judge, flagged_claim_ids  # noqa: E402
+
+
+class StructuredModel:
+    def __init__(self, decision):
+        self.decision, self.prompts = decision, []
+
+    def with_structured_output(self, schema):
+        assert schema is ClaimJudgeDecision
+        return self
+
+    def invoke(self, prompt):
+        self.prompts.append(prompt)
+        return self.decision
+
+
+def test_juge_structure_conteste_une_affirmation_qui_part_en_reparation_rag():
+    model = StructuredModel(ClaimJudgeDecision(verdict="ACCEPT", score=0.9, feedback=["RAS"],
+                                               unsupported=[{"claim_id": "A2", "reason": "la citation parle d'autre chose"},
+                                                            {"claim_id": "Z9", "reason": "inconnue, ignorée"}]))
+    outcome = quality_stage(_synthesis(), EVIDENCE, QUESTIONS[:2], ARTIFACTS, judge=build_claim_judge(model))
+    first = outcome.history[0]
+    assert first.verdict == "REVISE" and first.repair_target == "rag" and flagged_claim_ids(first) == {"A2"}
+    assert [c["id"] for c in outcome.final_report["claims"]] == ["A1"]
+    assert "unsupported" in model.prompts[0]
+
+
+def test_le_texte_du_feedback_ne_route_plus_aucune_reparation():
+    report = evaluate_rules(build_writing_artifact(_synthesis(), EVIDENCE, QUESTIONS[:2]), EVIDENCE, {"RQ1", "RQ2"})
+    noisy = report.model_copy(update={"feedback": ["Réviser A1 : écrit par un juge en texte libre"]})
+    assert flagged_claim_ids(noisy) == set()

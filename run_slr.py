@@ -34,6 +34,10 @@ def parse_args():
     parser.add_argument("--no-cache", action="store_true", help="live : désactive le cache disque des réponses LLM")
     parser.add_argument("--no-dense", action="store_true", help="live : RAG sans embeddings denses (BM25 seul)")
     parser.add_argument("--no-rerank", action="store_true", help="live : sans reranking cross-encoder (gagne ~2 s de CPU par paire notée)")
+    parser.add_argument("--no-feedback", action="store_true",
+                        help="live : sans recherche complémentaire quand la sélection ou les preuves manquent de matière")
+    parser.add_argument("--max-llm-calls", type=int, default=None,
+                        help="live : plafond d'appels LLM du run (hors cache) ; au-delà, le run se termine avec ce qu'il a")
     parser.add_argument("--resume-from", choices=RESUMABLE_STAGES,
                         help="reprend un run à cette étape : l'amont est rechargé (même corpus, textes déjà obtenus)")
     parser.add_argument("--resume-dir", type=Path, default=None,
@@ -56,6 +60,8 @@ def main():
             cache_dir=None if args.no_cache else args.cache_dir,
             dense_retrieval=not args.no_dense,
             rerank=not args.no_rerank,
+            max_llm_calls=args.max_llm_calls,
+            feedback=not args.no_feedback,
         )
     kwargs = {}
     if args.include_terms is not None:
@@ -81,6 +87,8 @@ def main():
         print(f"Références (BibTeX/RIS/CSV) : {args.workdir / 'exports'}")
     if (args.workdir / "prisma_flow.svg").exists():
         print(f"Diagramme PRISMA : {args.workdir / 'prisma_flow.svg'}")
+    if components.llm_budget is not None:
+        print(f"Budget LLM : {components.llm_budget.summary()}")
     cache = getattr(components.model, "cache", None)
     if cache is not None:
         print(f"Cache LLM : {cache.summary()}")

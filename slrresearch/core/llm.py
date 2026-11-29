@@ -34,11 +34,12 @@ def _model_id(model) -> str:
 
 
 class _StructuredWithFallback:
-    def __init__(self, model, schema, cache: DiskCache | None = None, on_call=None):
+    def __init__(self, model, schema, cache: DiskCache | None = None, on_call=None, budget=None):
         self._model = model
         self._schema = schema
         self._cache = cache
         self._on_call = on_call
+        self._budget = budget
         self._structured = model.with_structured_output(schema)
 
     def invoke(self, prompt, *args, **kwargs):
@@ -60,6 +61,8 @@ class _StructuredWithFallback:
         return result
 
     def _compute(self, prompt, *args, **kwargs):
+        if self._budget is not None:
+            self._budget.spend()  # BudgetExceeded n'est pas rattrapé par le repli JSON ci-dessous
         if self._on_call:
             self._on_call()
         try:
@@ -83,21 +86,27 @@ class JsonFallbackModel:
     """Délègue tout au modèle d'origine, sauf `with_structured_output` (repli JSON) et `invoke`
     (retry + cache disque optionnel)."""
 
-    def __init__(self, model, cache: DiskCache | None = None):
+    def __init__(self, model, cache: DiskCache | None = None, budget=None):
         self._model = model
         self.cache = cache
+        self.budget = budget  # core/budget.CallBudget partagé par les modèles du run ; None = illimité
         self.on_call = None  # callback sans argument, appelé à chaque vrai appel au LLM (hors cache)
 
     def with_structured_output(self, schema):
-        return _StructuredWithFallback(self._model, schema, self.cache, on_call=lambda: self.on_call and self.on_call())
+        return _StructuredWithFallback(self._model, schema, self.cache, on_call=lambda: self.on_call and self.on_call(),
+                                       budget=self.budget)
 
     def invoke(self, *args, **kwargs):
         if self.cache is None or len(args) != 1 or kwargs:
+            if self.budget is not None:
+                self.budget.spend()
             return call_with_retry(lambda: self._model.invoke(*args, **kwargs))
         key = self.cache.key("invoke", _model_id(self._model), prompt_to_text(args[0]))
         cached = self.cache.get(key)
         if cached is not None:
             return SimpleNamespace(content=cached)
+        if self.budget is not None:
+            self.budget.spend()
         if self.on_call:
             self.on_call()
         response = call_with_retry(lambda: self._model.invoke(*args))
@@ -111,6 +120,6 @@ class JsonFallbackModel:
             self.cache.delete(self.cache.key("invoke", _model_id(self._model), prompt_to_text(prompt)))
 
     def __getattr__(self, name):
-        if name in ("_model", "cache", "on_call"):  # évite une récursion si l'objet n'est pas initialisé
+        if name in ("_model", "cache", "on_call", "budget"):  # évite une récursion si l'objet n'est pas initialisé
             raise AttributeError(name)
         return getattr(self._model, name)
