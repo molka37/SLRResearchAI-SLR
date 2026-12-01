@@ -393,6 +393,12 @@ def tab_search(run: rs.RunData) -> None:
     metric(cols[2], "Avec résumé", sum(bool((p.get("abstract") or "").strip()) for p in run.papers))
     metric(cols[3], "Accès libre", sum(bool(p.get("open_access")) for p in run.papers))
     st.caption(f"Bases interrogées : {', '.join(search.get('sources_attempted', [])) or '—'}")
+    picoc = run.plan.get("picoc")
+    if picoc:
+        with st.expander("Périmètre PICOC du protocole (critères d'éligibilité)"):
+            st.caption("Dérivé des concepts des questions de recherche ; ★ = concept essentiel.")
+            st.dataframe(vw.picoc_rows(picoc), hide_index=True)
+            st.dataframe(vw.picoc_coverage_rows(picoc), hide_index=True)
     queries = search.get("queries", {})
     if queries:
         with st.expander("Requêtes envoyées à chaque base"):

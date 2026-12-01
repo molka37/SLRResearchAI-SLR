@@ -5,6 +5,7 @@ import unicodedata
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field, field_validator
 
+from slrresearch.core.picoc import Picoc
 from slrresearch.screening.artifacts import PaperRecord
 from slrresearch.screening.screening_agent import ScreeningDecision
 
@@ -48,11 +49,25 @@ def normalize_for_matching(text: str) -> str:
     return " ".join(normalized.split())
 
 
+def _picoc_block(picoc: Picoc | None) -> str:
+    """Critères d'éligibilité PICOC du protocole ; vide sans PICOC (le prompt reste alors celui du TD05)."""
+    if picoc is None or picoc.is_empty():
+        return ""
+    return (
+        "Périmètre PICOC du protocole (critères d'éligibilité) :\n"
+        f"{picoc.screening_criteria()}\n"
+        "Inclus l'article s'il porte sur la population ET l'intervention du PICOC ; la comparaison, le "
+        "résultat et le contexte précisent le périmètre sans être exigés. Cite dans reasons les éléments "
+        "PICOC présents ou absents.\n"
+    )
+
+
 def build_screening_messages(
     paper: PaperRecord,
     topic: str,
     inclusion_terms: set[str],
     exclusion_terms: set[str],
+    picoc: Picoc | None = None,
 ) -> list:
     # ACQUIS TD05 — Construire les messages système et utilisateur.
     system_prompt = (
@@ -73,6 +88,7 @@ def build_screening_messages(
         f"Sujet de la SLR : {topic}\n"
         f"Mots-clés indicatifs d'inclusion : {', '.join(sorted(inclusion_terms))}\n"
         f"Mots-clés indicatifs d'exclusion : {', '.join(sorted(exclusion_terms))}\n"
+        f"{_picoc_block(picoc)}"
         f"Identifiant technique à recopier exactement : {paper.id}\n"
         f"Titre : {paper.title}\n"
         f"Résumé : {paper.abstract or '[ABSENT]'}"
@@ -86,9 +102,10 @@ def invoke_structured_screening(
     topic: str,
     inclusion_terms: set[str],
     exclusion_terms: set[str],
+    picoc: Picoc | None = None,
 ) -> LLMScreeningDecision:
     # ACQUIS TD05 — Effectuer un seul appel avec sortie Pydantic.
-    messages = build_screening_messages(paper, topic, inclusion_terms, exclusion_terms)
+    messages = build_screening_messages(paper, topic, inclusion_terms, exclusion_terms, picoc)
     structured_model = model.with_structured_output(LLMScreeningDecision)
     decision = structured_model.invoke(messages)
     # L'identifiant relève du contrôle de l'application, jamais du jugement du LLM.
@@ -113,9 +130,10 @@ def screen_with_llm(
     topic: str,
     inclusion_terms: set[str],
     exclusion_terms: set[str],
+    picoc: Picoc | None = None,
 ) -> LLMScreeningDecision:
     decision = invoke_structured_screening(
-        model, paper, topic, inclusion_terms, exclusion_terms
+        model, paper, topic, inclusion_terms, exclusion_terms, picoc
     )
     try:
         validate_grounding(paper, decision)

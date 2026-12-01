@@ -1,0 +1,458 @@
+{
+  "sans_picoc": {
+    "10.70675/30cbce0dz2902z469fz9ec1zc32b164b58dd": {
+      "paper_id": "10.70675/30cbce0dz2902z469fz9ec1zc32b164b58dd",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Article focuses on environmental olfactory nuisance assessment, not on AI or predictive maintenance.",
+        "No mention of generative AI, GPT, large language models, or maintenance planning.",
+        "Topic is unrelated to industrial predictive maintenance."
+      ],
+      "evidence": "méthode prédictive d'évaluation de la gêne olfactive",
+      "needs_human_review": false
+    },
+    "10.70675/120630bdz1239z4597z8fa5ze46e6813a0c6": {
+      "paper_id": "10.70675/120630bdz1239z4597z8fa5ze46e6813a0c6",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Article does not mention generative AI, GPT, or large language models.",
+        "Focuses on traditional machine learning techniques for predictive maintenance.",
+        "Does not address the impact of generative AI on industrial predictive maintenance."
+      ],
+      "evidence": "Modélisation et apprentissage automatique pour la maintenance prédictive sur système avion",
+      "needs_human_review": false
+    },
+    "10.70675/a0c4aeedz795fz4836zb17az4359047dfc42": {
+      "paper_id": "10.70675/a0c4aeedz795fz4836zb17az4359047dfc42",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "No mention of generative AI, GPT, or large language model",
+        "Topic focuses on machine learning, not generative AI"
+      ],
+      "evidence": "machine learning based approach",
+      "needs_human_review": false
+    },
+    "10.70675/d382b1fdz0c51z4717z8184zd030e66c6150": {
+      "paper_id": "10.70675/d382b1fdz0c51z4717z8184zd030e66c6150",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Article focuses on regulatory compliance, not predictive maintenance",
+        "No mention of predictive maintenance or maintenance planning",
+        "Uses LLM for data generation but not for predictive maintenance"
+      ],
+      "evidence": "maintenance industrielle réglementaire",
+      "needs_human_review": false
+    },
+    "10.70675/610b98c6zfb3dz461dz9167za21cd3ab4c43": {
+      "paper_id": "10.70675/610b98c6zfb3dz461dz9167za21cd3ab4c43",
+      "decision": "exclude",
+      "confidence": 0.9,
+      "reasons": [
+        "Article discusses predictive maintenance but does not mention generative AI, GPT, or large language models.",
+        "No indication of generative AI impact on maintenance planning."
+      ],
+      "evidence": "intelligence artificielle (IA)",
+      "needs_human_review": false
+    },
+    "10.51257/a-v1-mt9572": {
+      "paper_id": "10.51257/a-v1-mt9572",
+      "decision": "uncertain",
+      "confidence": 0.5,
+      "reasons": [
+        "Résumé absent, cannot assess generative AI relevance"
+      ],
+      "evidence": "",
+      "needs_human_review": true
+    },
+    "10.51257/a-v1-ia1040": {
+      "paper_id": "10.51257/a-v1-ia1040",
+      "decision": "uncertain",
+      "confidence": 0.5,
+      "reasons": [
+        "Abstract is absent, cannot determine if generative AI is discussed"
+      ],
+      "evidence": "",
+      "needs_human_review": true
+    },
+    "10.63917/mem.2005.729": {
+      "paper_id": "10.63917/mem.2005.729",
+      "decision": "exclude",
+      "confidence": 0.9,
+      "reasons": [
+        "Titre ne mentionne pas l’IA générative ni la maintenance prédictive",
+        "Sujet industriel différent (qualité de l’eau)"
+      ],
+      "evidence": "IMPACT D’UNE ZONE INDUSTRIELLE DE LA COMMUNE DE TANJOMBATO SUR LA QUALITE DES EAUX D’IRRIGATION",
+      "needs_human_review": false
+    },
+    "10.70675/dee5a34cz0207z482dza512zd2f731b27380": {
+      "paper_id": "10.70675/dee5a34cz0207z482dza512zd2f731b27380",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Article focuses on animal behavior and facial attractiveness, not industrial predictive maintenance",
+        "No mention of maintenance planning, predictive maintenance, or industrial context",
+        "Topic is unrelated to the SLR subject"
+      ],
+      "evidence": "Attractivité des visages chez les mandrills et les humains",
+      "needs_human_review": false
+    },
+    "10.70675/168a4166zcf0cz4018z9660zd06aaf33b41d": {
+      "paper_id": "10.70675/168a4166zcf0cz4018z9660zd06aaf33b41d",
+      "decision": "exclude",
+      "confidence": 0.9,
+      "reasons": [
+        "Article does not mention generative AI, GPT, or large language models; focuses on sensor networks and observer synthesis for predictive maintenance."
+      ],
+      "evidence": "maintenance prédictive",
+      "needs_human_review": false
+    },
+    "W4416595560": {
+      "paper_id": "W4416595560",
+      "decision": "include",
+      "confidence": 0.95,
+      "reasons": [
+        "Title contains generative large language models and predictive maintenance planning, matching inclusion keywords."
+      ],
+      "evidence": "Generative large language models for predictive maintenance planning",
+      "needs_human_review": false
+    },
+    "W4400101673": {
+      "paper_id": "W4400101673",
+      "decision": "include",
+      "confidence": 0.95,
+      "reasons": [
+        "Title contains 'Large Language Model' and 'Maintenance Planning', abstract mentions generative AI and maintenance chatbot"
+      ],
+      "evidence": "Large Language Model-based Chatbot for Improving Human-Centricity in Maintenance Planning and Operations",
+      "needs_human_review": false
+    },
+    "W7203924579": {
+      "paper_id": "W7203924579",
+      "decision": "include",
+      "confidence": 0.95,
+      "reasons": [
+        "Title and abstract mention generative AI applied to maintenance planning for bridges",
+        "Keywords align with inclusion criteria: generative ai, large language model, maintenance planning",
+        "No exclusion keywords present"
+      ],
+      "evidence": "generative AI framework to streamline the reading, categorization, and extraction of structured information from historical bridge documentation",
+      "needs_human_review": false
+    },
+    "W4414054255": {
+      "paper_id": "W4414054255",
+      "decision": "include",
+      "confidence": 0.95,
+      "reasons": [
+        "Title and abstract mention generative AI and predictive maintenance",
+        "Focus on industrial power asset management, not clinical",
+        "Includes maintenance planning and predictive modeling"
+      ],
+      "evidence": "generative artificial intelligence (GenAI) advancements have demonstrated significant potential in data generation, predictive modeling",
+      "needs_human_review": false
+    },
+    "W7133559348": {
+      "paper_id": "W7133559348",
+      "decision": "exclude",
+      "confidence": 0.9,
+      "reasons": [
+        "Article focuses on electricity contracts and grid planning, not industrial predictive maintenance."
+      ],
+      "evidence": "potential for secure, chat-enabled maintenance planning",
+      "needs_human_review": false
+    },
+    "W4404030263": {
+      "paper_id": "W4404030263",
+      "decision": "include",
+      "confidence": 0.95,
+      "reasons": [
+        "Title indicates use of generative AI for predictive maintenance of industrial equipment",
+        "Abstract describes PHM and maintenance planning for ESPs using generative AI"
+      ],
+      "evidence": "Generative AI-based Health Monitoring and Prediction of Electrical Submersible Pumps",
+      "needs_human_review": false
+    },
+    "W4391971842": {
+      "paper_id": "W4391971842",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Article focuses on sustainability bias in LLM queries for utilities and infrastructure.",
+        "No mention of industrial predictive maintenance, maintenance planning, or generative AI applied to maintenance.",
+        "Topic does not align with the SLR’s focus on generative AI’s impact on industrial predictive maintenance."
+      ],
+      "evidence": "Sustainability Bias in Utility and Infrastructure Related Large Language Model Queries",
+      "needs_human_review": false
+    },
+    "W7214516386": {
+      "paper_id": "W7214516386",
+      "decision": "include",
+      "confidence": 0.95,
+      "reasons": [
+        "Article discusses generative AI applied to maintenance planning and scheduling in aviation MRO, aligning with industrial maintenance planning and generative AI focus."
+      ],
+      "evidence": "Agentic generative AI for aviation MRO scheduling",
+      "needs_human_review": false
+    },
+    "W4396648486": {
+      "paper_id": "W4396648486",
+      "decision": "exclude",
+      "confidence": 0.9,
+      "reasons": [
+        "Article focuses on named entity recognition in power grids, not predictive maintenance",
+        "No mention of predictive maintenance or generative AI impact on maintenance planning"
+      ],
+      "evidence": "pre-training method inspired by large language model",
+      "needs_human_review": false
+    },
+    "W4417455619": {
+      "paper_id": "W4417455619",
+      "decision": "include",
+      "confidence": 0.95,
+      "reasons": [
+        "Title and abstract mention maintenance planning",
+        "Uses Large Language Models (LLMs)",
+        "Relevant to industrial maintenance scheduling"
+      ],
+      "evidence": "maintenance planning",
+      "needs_human_review": false
+    }
+  },
+  "avec_picoc": {
+    "10.70675/30cbce0dz2902z469fz9ec1zc32b164b58dd": {
+      "paper_id": "10.70675/30cbce0dz2902z469fz9ec1zc32b164b58dd",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Population: none of Predictive Failure Prediction or Synthetic Failure Data Generation",
+        "Intervention: no Generative AI mention",
+        "Context: not industrial predictive maintenance"
+      ],
+      "evidence": "méthode prédictive d'évaluation de la gêne olfactive",
+      "needs_human_review": false
+    },
+    "10.70675/120630bdz1239z4597z8fa5ze46e6813a0c6": {
+      "paper_id": "10.70675/120630bdz1239z4597z8fa5ze46e6813a0c6",
+      "decision": "exclude",
+      "confidence": 0.9,
+      "reasons": [
+        "Population: Predictive Maintenance present",
+        "Intervention: Generative AI absent"
+      ],
+      "evidence": "algorithmes d'apprentissage automatique",
+      "needs_human_review": false
+    },
+    "10.70675/a0c4aeedz795fz4836zb17az4359047dfc42": {
+      "paper_id": "10.70675/a0c4aeedz795fz4836zb17az4359047dfc42",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Population: Predictive Failure Prediction present",
+        "Intervention: Generative AI absent"
+      ],
+      "evidence": "machine learning based approach",
+      "needs_human_review": false
+    },
+    "10.70675/d382b1fdz0c51z4717z8184zd030e66c6150": {
+      "paper_id": "10.70675/d382b1fdz0c51z4717z8184zd030e66c6150",
+      "decision": "exclude",
+      "confidence": 0.9,
+      "reasons": [
+        "Population criteria (Predictive Failure Prediction / Synthetic Failure Data Generation) not addressed",
+        "Article focuses on regulatory compliance and legal document extraction, not predictive maintenance",
+        "Context is industrial regulatory maintenance, not industrial predictive maintenance"
+      ],
+      "evidence": "maintenance industrielle réglementaire",
+      "needs_human_review": false
+    },
+    "10.70675/610b98c6zfb3dz461dz9167za21cd3ab4c43": {
+      "paper_id": "10.70675/610b98c6zfb3dz461dz9167za21cd3ab4c43",
+      "decision": "exclude",
+      "confidence": 0.9,
+      "reasons": [
+        "Population: predictive maintenance present",
+        "Intervention: generative AI absent"
+      ],
+      "evidence": "intelligence artificielle (IA)",
+      "needs_human_review": false
+    },
+    "10.51257/a-v1-mt9572": {
+      "paper_id": "10.51257/a-v1-mt9572",
+      "decision": "uncertain",
+      "confidence": 0.4,
+      "reasons": [
+        "Title mentions predictive maintenance but no generative AI keyword",
+        "Abstract absent, insufficient info to determine intervention"
+      ],
+      "evidence": "",
+      "needs_human_review": true
+    },
+    "10.51257/a-v1-ia1040": {
+      "paper_id": "10.51257/a-v1-ia1040",
+      "decision": "uncertain",
+      "confidence": 0.5,
+      "reasons": [
+        "Titre indique IA et maintenance industrielle, mais pas explicitement IA générative",
+        "Résumé absent, insuffisant pour confirmer population et intervention"
+      ],
+      "evidence": "IA de confiance en maintenance industrielle",
+      "needs_human_review": true
+    },
+    "10.63917/mem.2005.729": {
+      "paper_id": "10.63917/mem.2005.729",
+      "decision": "exclude",
+      "confidence": 1.0,
+      "reasons": [
+        "Population: none",
+        "Intervention: none",
+        "Comparison: none",
+        "Outcome: none",
+        "Context: none"
+      ],
+      "evidence": "IMPACT D’UNE ZONE INDUSTRIELLE DE LA COMMUNE DE TANJOMBATO SUR LA QUALITE DES EAUX D’IRRIGATION",
+      "needs_human_review": false
+    },
+    "10.70675/dee5a34cz0207z482dza512zd2f731b27380": {
+      "paper_id": "10.70675/dee5a34cz0207z482dza512zd2f731b27380",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Population: mandrills and humans, not predictive maintenance",
+        "Context: biological study, not industrial equipment",
+        "Intervention: generative AI used for image generation, not for maintenance planning"
+      ],
+      "evidence": "Attractivité des visages chez les mandrills et les humains",
+      "needs_human_review": false
+    },
+    "10.70675/168a4166zcf0cz4018z9660zd06aaf33b41d": {
+      "paper_id": "10.70675/168a4166zcf0cz4018z9660zd06aaf33b41d",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Population (Predictive Maintenance) present",
+        "Intervention (Generative AI) absent"
+      ],
+      "evidence": "maintenance prédictive",
+      "needs_human_review": false
+    },
+    "W4416595560": {
+      "paper_id": "W4416595560",
+      "decision": "include",
+      "confidence": 0.95,
+      "reasons": [
+        "Population: predictive maintenance planning",
+        "Intervention: generative AI (large language models)"
+      ],
+      "evidence": "Generative large language models for predictive maintenance planning",
+      "needs_human_review": false
+    },
+    "W4400101673": {
+      "paper_id": "W4400101673",
+      "decision": "exclude",
+      "confidence": 0.9,
+      "reasons": [
+        "Intervention present: Generative AI (Large Language Model-based Chatbot)",
+        "Population absent: no mention of Predictive Failure Prediction or Synthetic Failure Data Generation"
+      ],
+      "evidence": "Large Language Model-based Chatbot",
+      "needs_human_review": false
+    },
+    "W7203924579": {
+      "paper_id": "W7203924579",
+      "decision": "exclude",
+      "confidence": 0.9,
+      "reasons": [
+        "Intervention (Generative AI) present",
+        "Population (Predictive Failure Prediction / Synthetic Failure Data Generation) absent"
+      ],
+      "evidence": "generative AI framework to streamline the reading, categorization, and extraction of structured information from historical bridge documentation",
+      "needs_human_review": false
+    },
+    "W4414054255": {
+      "paper_id": "W4414054255",
+      "decision": "include",
+      "confidence": 0.95,
+      "reasons": [
+        "Population: Predictive Failure Prediction present",
+        "Intervention: Generative AI present",
+        "Comparison: Traditional Predictive Maintenance mentioned",
+        "Context: Industrial Predictive Maintenance (power asset management) present"
+      ],
+      "evidence": "generative artificial intelligence (GenAI) advancements have demonstrated significant potential in data generation, predictive modeling, and decision support",
+      "needs_human_review": false
+    },
+    "W7133559348": {
+      "paper_id": "W7133559348",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Population (Predictive Failure Prediction / Synthetic Failure Data Generation) not addressed",
+        "Context (Industrial Predictive Maintenance) not present",
+        "Article focuses on electricity contract design, not predictive maintenance"
+      ],
+      "evidence": "Large Language Models (LLMs)",
+      "needs_human_review": false
+    },
+    "W4404030263": {
+      "paper_id": "W4404030263",
+      "decision": "include",
+      "confidence": 0.95,
+      "reasons": [
+        "Population: Synthetic Failure Data Generation and Predictive Failure Prediction are addressed",
+        "Intervention: Generative AI (GANs) is used",
+        "Context: Industrial Predictive Maintenance of electrical submersible pumps",
+        "No exclusion keywords (clinical trial, medicine) present"
+      ],
+      "evidence": "Generative AI-based Health Monitoring and Prediction of Electrical Submersible Pumps",
+      "needs_human_review": false
+    },
+    "W4391971842": {
+      "paper_id": "W4391971842",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Population (Predictive Failure Prediction) not present",
+        "Intervention (Generative AI) not applied to predictive maintenance",
+        "Context (Industrial Predictive Maintenance) not addressed"
+      ],
+      "evidence": "Sustainability Bias in Utility and Infrastructure Related Large Language Model Queries",
+      "needs_human_review": false
+    },
+    "W7214516386": {
+      "paper_id": "W7214516386",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Population criterion (Predictive Failure Prediction / Synthetic Failure Data Generation) not addressed; article focuses on scheduling, not predictive maintenance."
+      ],
+      "evidence": "maintenance scheduling in aviation MRO",
+      "needs_human_review": false
+    },
+    "W4396648486": {
+      "paper_id": "W4396648486",
+      "decision": "exclude",
+      "confidence": 0.95,
+      "reasons": [
+        "Population (Predictive Failure Prediction) not mentioned",
+        "Intervention (Generative AI) not mentioned",
+        "Context (Industrial Predictive Maintenance) not addressed"
+      ],
+      "evidence": "pre-training method inspired by large language model",
+      "needs_human_review": false
+    },
+    "W4417455619": {
+      "paper_id": "W4417455619",
+      "decision": "exclude",
+      "confidence": 0.9,
+      "reasons": [
+        "Population (Predictive Failure Prediction) not addressed; article focuses on maintenance planning rather than predictive failure prediction."
+      ],
+      "evidence": "maintenance planning",
+      "needs_human_review": false
+    }
+  }
+}

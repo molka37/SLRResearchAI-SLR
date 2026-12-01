@@ -8,7 +8,7 @@ import sys
 from pydantic import BaseModel, Field, field_validator
 
 from slrresearch.protocol.handoff import EXPECTED_TOOLS, ResearchQuestionArtifact, SearchPlanArtifact
-from slrresearch.protocol.query_planning import QueryPlan, to_legacy_queries
+from slrresearch.protocol.query_planning import QueryPlan, picoc_from_plan, to_legacy_queries
 from slrresearch.protocol.search_plan import (
     SEARCH_CONCEPTS,
     build_few_shot_prompt,
@@ -185,4 +185,5 @@ def search_plan_stage(
         ],
         queries=queries,
         query_plan=query_plan,
+        picoc=picoc_from_plan(query_plan) if query_plan is not None else None,
     )

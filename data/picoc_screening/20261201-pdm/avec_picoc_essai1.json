@@ -1,0 +1,441 @@
+[
+  {
+    "paper_id": "10.70675/30cbce0dz2902z469fz9ec1zc32b164b58dd",
+    "a_decision": "uncertain",
+    "a_confidence": 0.45,
+    "a_reasons": [
+      "Aucun signal lexical ne permet de trancher"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 0.95,
+    "b_reasons": [
+      "Population: none of Predictive Failure Prediction or Synthetic Failure Data Generation",
+      "Intervention: no Generative AI mention",
+      "Context: not industrial predictive maintenance"
+    ],
+    "b_evidence": "méthode prédictive d'évaluation de la gêne olfactive",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "10.70675/120630bdz1239z4597z8fa5ze46e6813a0c6",
+    "a_decision": "uncertain",
+    "a_confidence": 0.45,
+    "a_reasons": [
+      "Aucun signal lexical ne permet de trancher"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 0.9,
+    "b_reasons": [
+      "Population: Predictive Maintenance present",
+      "Intervention: Generative AI absent"
+    ],
+    "b_evidence": "algorithmes d'apprentissage automatique",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "10.70675/a0c4aeedz795fz4836zb17az4359047dfc42",
+    "a_decision": "uncertain",
+    "a_confidence": 0.45,
+    "a_reasons": [
+      "Aucun signal lexical ne permet de trancher"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 0.95,
+    "b_reasons": [
+      "Population: Predictive Failure Prediction present",
+      "Intervention: Generative AI absent"
+    ],
+    "b_evidence": "machine learning based approach",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "10.70675/d382b1fdz0c51z4717z8184zd030e66c6150",
+    "a_decision": "uncertain",
+    "a_confidence": 0.45,
+    "a_reasons": [
+      "Aucun signal lexical ne permet de trancher"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 0.9,
+    "b_reasons": [
+      "Population criteria (Predictive Failure Prediction / Synthetic Failure Data Generation) not addressed",
+      "Article focuses on regulatory compliance and legal document extraction, not predictive maintenance",
+      "Context is industrial regulatory maintenance, not industrial predictive maintenance"
+    ],
+    "b_evidence": "maintenance industrielle réglementaire",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "10.70675/610b98c6zfb3dz461dz9167za21cd3ab4c43",
+    "a_decision": "uncertain",
+    "a_confidence": 0.45,
+    "a_reasons": [
+      "Aucun signal lexical ne permet de trancher"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 0.9,
+    "b_reasons": [
+      "Population: predictive maintenance present",
+      "Intervention: generative AI absent"
+    ],
+    "b_evidence": "intelligence artificielle (IA)",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "10.51257/a-v1-mt9572",
+    "a_decision": "uncertain",
+    "a_confidence": 0.45,
+    "a_reasons": [
+      "Aucun signal lexical ne permet de trancher",
+      "Titre ou résumé insuffisant"
+    ],
+    "b_decision": "uncertain",
+    "b_confidence": 0.4,
+    "b_reasons": [
+      "Title mentions predictive maintenance but no generative AI keyword",
+      "Abstract absent, insufficient info to determine intervention"
+    ],
+    "b_evidence": "",
+    "b_error": false,
+    "agreement": true,
+    "escalation_reason": "Au moins un agent demande une validation humaine",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "10.51257/a-v1-ia1040",
+    "a_decision": "uncertain",
+    "a_confidence": 0.45,
+    "a_reasons": [
+      "Aucun signal lexical ne permet de trancher",
+      "Titre ou résumé insuffisant"
+    ],
+    "b_decision": "uncertain",
+    "b_confidence": 0.5,
+    "b_reasons": [
+      "Titre indique IA et maintenance industrielle, mais pas explicitement IA générative",
+      "Résumé absent, insuffisant pour confirmer population et intervention"
+    ],
+    "b_evidence": "IA de confiance en maintenance industrielle",
+    "b_error": false,
+    "agreement": true,
+    "escalation_reason": "Au moins un agent demande une validation humaine",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "10.63917/mem.2005.729",
+    "a_decision": "uncertain",
+    "a_confidence": 0.45,
+    "a_reasons": [
+      "Aucun signal lexical ne permet de trancher",
+      "Titre ou résumé insuffisant"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 1.0,
+    "b_reasons": [
+      "Population: none",
+      "Intervention: none",
+      "Comparison: none",
+      "Outcome: none",
+      "Context: none"
+    ],
+    "b_evidence": "IMPACT D’UNE ZONE INDUSTRIELLE DE LA COMMUNE DE TANJOMBATO SUR LA QUALITE DES EAUX D’IRRIGATION",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "10.70675/dee5a34cz0207z482dza512zd2f731b27380",
+    "a_decision": "uncertain",
+    "a_confidence": 0.45,
+    "a_reasons": [
+      "Aucun signal lexical ne permet de trancher"
+    ],
+    "b_decision": null,
+    "b_confidence": null,
+    "b_reasons": [],
+    "b_evidence": "",
+    "b_error": true,
+    "agreement": null,
+    "escalation_reason": "",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "10.70675/168a4166zcf0cz4018z9660zd06aaf33b41d",
+    "a_decision": "uncertain",
+    "a_confidence": 0.45,
+    "a_reasons": [
+      "Aucun signal lexical ne permet de trancher"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 0.95,
+    "b_reasons": [
+      "Population (Predictive Maintenance) present",
+      "Intervention (Generative AI) absent"
+    ],
+    "b_evidence": "maintenance prédictive",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "W4416595560",
+    "a_decision": "include",
+    "a_confidence": 0.9,
+    "a_reasons": [
+      "Critère d'inclusion détecté : large language model",
+      "Critère d'inclusion détecté : maintenance planning",
+      "Titre ou résumé insuffisant"
+    ],
+    "b_decision": "include",
+    "b_confidence": 0.95,
+    "b_reasons": [
+      "Population: predictive maintenance planning",
+      "Intervention: generative AI (large language models)"
+    ],
+    "b_evidence": "Generative large language models for predictive maintenance planning",
+    "b_error": false,
+    "agreement": true,
+    "escalation_reason": "Au moins un agent demande une validation humaine",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "W4400101673",
+    "a_decision": "include",
+    "a_confidence": 0.9,
+    "a_reasons": [
+      "Critère d'inclusion détecté : large language model",
+      "Critère d'inclusion détecté : maintenance planning"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 0.9,
+    "b_reasons": [
+      "Intervention present: Generative AI (Large Language Model-based Chatbot)",
+      "Population absent: no mention of Predictive Failure Prediction or Synthetic Failure Data Generation"
+    ],
+    "b_evidence": "Large Language Model-based Chatbot",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "W7203924579",
+    "a_decision": "include",
+    "a_confidence": 0.9,
+    "a_reasons": [
+      "Critère d'inclusion détecté : generative ai",
+      "Critère d'inclusion détecté : large language model",
+      "Critère d'inclusion détecté : maintenance planning"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 0.9,
+    "b_reasons": [
+      "Intervention (Generative AI) present",
+      "Population (Predictive Failure Prediction / Synthetic Failure Data Generation) absent"
+    ],
+    "b_evidence": "generative AI framework to streamline the reading, categorization, and extraction of structured information from historical bridge documentation",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "W4414054255",
+    "a_decision": "include",
+    "a_confidence": 0.9,
+    "a_reasons": [
+      "Critère d'inclusion détecté : generative ai",
+      "Critère d'inclusion détecté : large language model",
+      "Critère d'inclusion détecté : maintenance planning"
+    ],
+    "b_decision": "include",
+    "b_confidence": 0.95,
+    "b_reasons": [
+      "Population: Predictive Failure Prediction present",
+      "Intervention: Generative AI present",
+      "Comparison: Traditional Predictive Maintenance mentioned",
+      "Context: Industrial Predictive Maintenance (power asset management) present"
+    ],
+    "b_evidence": "generative artificial intelligence (GenAI) advancements have demonstrated significant potential in data generation, predictive modeling, and decision support",
+    "b_error": false,
+    "agreement": true,
+    "escalation_reason": "Accord exploitable automatiquement",
+    "needs_human": false,
+    "final_decision": "include",
+    "decided_by": "automatic"
+  },
+  {
+    "paper_id": "W7133559348",
+    "a_decision": "include",
+    "a_confidence": 0.9,
+    "a_reasons": [
+      "Critère d'inclusion détecté : large language model",
+      "Critère d'inclusion détecté : maintenance planning"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 0.95,
+    "b_reasons": [
+      "Population (Predictive Failure Prediction / Synthetic Failure Data Generation) not addressed",
+      "Context (Industrial Predictive Maintenance) not present",
+      "Article focuses on electricity contract design, not predictive maintenance"
+    ],
+    "b_evidence": "Large Language Models (LLMs)",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "W4404030263",
+    "a_decision": "include",
+    "a_confidence": 0.9,
+    "a_reasons": [
+      "Critère d'inclusion détecté : generative ai"
+    ],
+    "b_decision": "include",
+    "b_confidence": 0.95,
+    "b_reasons": [
+      "Population: Synthetic Failure Data Generation and Predictive Failure Prediction are addressed",
+      "Intervention: Generative AI (GANs) is used",
+      "Context: Industrial Predictive Maintenance of electrical submersible pumps",
+      "No exclusion keywords (clinical trial, medicine) present"
+    ],
+    "b_evidence": "Generative AI-based Health Monitoring and Prediction of Electrical Submersible Pumps",
+    "b_error": false,
+    "agreement": true,
+    "escalation_reason": "Accord exploitable automatiquement",
+    "needs_human": false,
+    "final_decision": "include",
+    "decided_by": "automatic"
+  },
+  {
+    "paper_id": "W4391971842",
+    "a_decision": "include",
+    "a_confidence": 0.9,
+    "a_reasons": [
+      "Critère d'inclusion détecté : gpt",
+      "Critère d'inclusion détecté : large language model"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 0.95,
+    "b_reasons": [
+      "Population (Predictive Failure Prediction) not present",
+      "Intervention (Generative AI) not applied to predictive maintenance",
+      "Context (Industrial Predictive Maintenance) not addressed"
+    ],
+    "b_evidence": "Sustainability Bias in Utility and Infrastructure Related Large Language Model Queries",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "W7214516386",
+    "a_decision": "include",
+    "a_confidence": 0.9,
+    "a_reasons": [
+      "Critère d'inclusion détecté : generative ai",
+      "Critère d'inclusion détecté : maintenance planning"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 0.95,
+    "b_reasons": [
+      "Population criterion (Predictive Failure Prediction / Synthetic Failure Data Generation) not addressed; article focuses on scheduling, not predictive maintenance."
+    ],
+    "b_evidence": "maintenance scheduling in aviation MRO",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "W4396648486",
+    "a_decision": "include",
+    "a_confidence": 0.9,
+    "a_reasons": [
+      "Critère d'inclusion détecté : large language model"
+    ],
+    "b_decision": "exclude",
+    "b_confidence": 0.95,
+    "b_reasons": [
+      "Population (Predictive Failure Prediction) not mentioned",
+      "Intervention (Generative AI) not mentioned",
+      "Context (Industrial Predictive Maintenance) not addressed"
+    ],
+    "b_evidence": "pre-training method inspired by large language model",
+    "b_error": false,
+    "agreement": false,
+    "escalation_reason": "Désaccord entre la règle déterministe et l'analyse sémantique",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  },
+  {
+    "paper_id": "W4417455619",
+    "a_decision": "include",
+    "a_confidence": 0.9,
+    "a_reasons": [
+      "Critère d'inclusion détecté : large language model",
+      "Critère d'inclusion détecté : maintenance planning"
+    ],
+    "b_decision": null,
+    "b_confidence": null,
+    "b_reasons": [],
+    "b_evidence": "",
+    "b_error": true,
+    "agreement": null,
+    "escalation_reason": "",
+    "needs_human": true,
+    "final_decision": null,
+    "decided_by": "pending"
+  }
+]

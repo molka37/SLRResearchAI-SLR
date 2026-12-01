@@ -126,6 +126,7 @@ def merge_screening(old: ScreeningOutcome, new: ScreeningOutcome) -> ScreeningOu
         "ab_kappa_n": len(compared),
         "llm_errors": old.stats["llm_errors"] + new.stats["llm_errors"],
         "llm_used": old.stats["llm_used"] or new.stats["llm_used"],
+        "llm_alone": old.stats.get("llm_alone", 0) + new.stats.get("llm_alone", 0),
     }
     return ScreeningOutcome(records, pending, stats, details)
 

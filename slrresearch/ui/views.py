@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 
+from slrresearch.core.picoc import PICOC_ELEMENTS, PICOC_LABELS
+
 AGENT_LABELS = {
     "search": "SearchAgent", "screening": "ScreeningAgent", "rag": "RAGAgent",
     "writing": "WritingAgent", "quality": "QualityAgent",
@@ -290,6 +292,29 @@ def stages_rows(stages: list[dict]) -> list[dict]:
             "Détails": ", ".join(f"{k}={v}" for k, v in details.items()),
         })
     return rows
+
+
+def picoc_rows(picoc: dict | None) -> list[dict]:
+    """Une ligne par élément PICOC (lu depuis `search_plan.json`) ; vide sans PICOC."""
+    if not picoc:
+        return []
+    rows = []
+    for name in PICOC_ELEMENTS:
+        items = picoc.get(name) or []
+        rows.append({
+            "Élément": PICOC_LABELS[name],
+            "Concepts": " ; ".join(f"{i['label']}{' ★' if i.get('essential') else ''}" for i in items) or "non précisé",
+            "Termes de recherche": " ; ".join(", ".join(i.get("terms", [])[:3]) for i in items),
+            "RQ": ", ".join(sorted({rq for i in items for rq in i.get("rq_ids", [])})),
+        })
+    return rows
+
+
+def picoc_coverage_rows(picoc: dict | None) -> list[dict]:
+    """Couverture PICOC de chaque RQ (✓ / ·)."""
+    coverage = (picoc or {}).get("rq_coverage") or {}
+    return [{"RQ": rq, **{PICOC_LABELS[e].split(" (")[0]: "✓" if e in covered else "·" for e in PICOC_ELEMENTS}}
+            for rq, covered in coverage.items()]
 
 
 def papers_rows(papers: list[dict]) -> list[dict]:

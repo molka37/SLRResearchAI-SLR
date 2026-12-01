@@ -22,6 +22,7 @@ from typing import Callable
 from pydantic import BaseModel
 
 from slrresearch.core.failures import FailureLog, error_text
+from slrresearch.core.picoc import Picoc
 from slrresearch.pipeline.checkpoint import (
     RunState,
     STAGE_ORDER,
@@ -91,8 +92,11 @@ from slrresearch.pipeline.stages.screening import (  # noqa: F401 - réexport (t
     ScreeningOutcome,
     ScriptedArbiter,
     _screen_all_with_llm,
+    LLM_ALONE_REASON,
     console_arbiter,
+    llm_decides_alone,
     pending_arbiter,
+    picoc_rule_decisions,
     screening_stage,
 )
 from slrresearch.pipeline.stages.documents import (  # noqa: F401 - réexport (tests, scripts, monkeypatch)
@@ -198,6 +202,9 @@ class SLRConfig:
     max_search_steps: int = 9
     objective: str = "Produire une note de synthèse couvrant chaque question de recherche."
     auto_terms: bool = False  # termes d'inclusion du filtre à règles dérivés du sujet (en plus de ceux fournis)
+    picoc_screening: bool = True  # PICOC : critères du screening LLM et filtre A « population ET intervention »
+    # A s'abstient faute de signal : l'analyse LLM tranche seule au-delà de ce seuil (None = TD05, humain).
+    llm_alone_threshold: float | None = 0.80
     on_event: Callable[..., None] | None = None  # suivi en direct : on_event(kind, **données)
     # Reprise : l'étape `resume_from` et la suite sont recalculées ; l'amont est rechargé depuis `resume_dir`
     # (run source ; par défaut `workdir` lui-même). Voir `pipeline/checkpoint.py`.
@@ -242,6 +249,20 @@ def screening_include_terms(config: SLRConfig, concepts: dict | None) -> set[str
         if not include_terms:
             include_terms = {w for w in re.findall(r"[a-zA-ZÀ-ÿ0-9]+", config.topic.lower()) if len(w) > 3}
     return include_terms
+
+
+def screening_picoc(run: RunState, config: SLRConfig) -> Picoc | None:
+    """PICOC transmis au screening LLM (absent sans plan de requêtes ou si l'option est coupée)."""
+    return run.plan.picoc if config.picoc_screening and run.plan is not None else None
+
+
+def _screening_options(run: RunState, config: SLRConfig) -> dict:
+    """Avec le PICOC, le filtre A remplace les concepts dérivés du sujet par la règle « population ET
+    intervention » ; seuls les termes d'inclusion explicites restent suffisants seuls. Le prompt LLM, lui, garde
+    `run.include_terms` comme mots-clés indicatifs (inchangé)."""
+    picoc = screening_picoc(run, config)
+    return {"picoc": picoc, "picoc_rule": picoc is not None, "rule_include_terms": set(config.include_terms),
+            "llm_alone_threshold": config.llm_alone_threshold}
 
 
 Emit = Callable[..., None]
@@ -344,7 +365,7 @@ def run_screening(run: RunState, sc: StageContext) -> str | None:
     emit("agent_start", agent="screening", detail=f"{flow['after_dedup']} articles à analyser (règles, LLM, arbitrage)")
     screening = screening_stage(
         run.search.papers, run.topic, run.include_terms, sc.config.exclude_terms,
-        llm_model=components.screening_model, arbiter=components.arbiter,
+        llm_model=components.screening_model, arbiter=components.arbiter, **_screening_options(run, sc.config),
     )
     _set_screening(run, screening)
     if len(run.included_ids) < FEEDBACK_MIN_INCLUDED:  # trop peu d'études : recherche complémentaire
@@ -395,7 +416,8 @@ def feedback_round(run: RunState, sc: StageContext, trigger: str, rq_ids: list[s
     before = set(run.included_ids)
     if found.new_papers:
         extra = screening_stage(found.new_papers, run.topic, run.include_terms, sc.config.exclude_terms,
-                                llm_model=components.screening_model, arbiter=components.arbiter)
+                                llm_model=components.screening_model, arbiter=components.arbiter,
+                                **_screening_options(run, sc.config))
         _set_screening(run, merge_feedback_screening(run.screening, extra))
     entry["new_included"] = [pid for pid in run.included_ids if pid not in before]
     entry["status"] = "done"

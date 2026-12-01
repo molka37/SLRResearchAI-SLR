@@ -113,3 +113,17 @@ def test_erreurs_lisibles_et_durees():
 def test_etapes_affichees_sans_numerotation_de_cours():
     rows = vw.stages_rows([{"stage": "TD04 screening", "status": "done", "automatic": 2, "ab_kappa": 0.5, "ab_kappa_n": 3}])
     assert rows[0]["Étape"] == "Sélection" and "kappa" not in rows[0]["Détails"] and "automatic=2" in rows[0]["Détails"]
+
+
+def test_picoc_rows_et_couverture():
+    from slrresearch.core.picoc import Picoc, PicocTerm
+
+    picoc = Picoc(intervention=[PicocTerm(label="LLM", terms=["LLM", "GPT"], essential=True, rq_ids=["RQ2", "RQ1"])],
+                  rq_coverage={"RQ1": ["intervention"]}).model_dump()
+    rows = vw.picoc_rows(picoc)
+    assert [r["Élément"] for r in rows][1] == "Intervention (I)"
+    assert rows[1] == {"Élément": "Intervention (I)", "Concepts": "LLM ★", "Termes de recherche": "LLM, GPT", "RQ": "RQ1, RQ2"}
+    assert rows[0]["Concepts"] == "non précisé"
+    assert vw.picoc_coverage_rows(picoc) == [{"RQ": "RQ1", "Population": "·", "Intervention": "✓", "Comparaison": "·",
+                                              "Résultat": "·", "Contexte": "·"}]
+    assert vw.picoc_rows(None) == [] and vw.picoc_coverage_rows(None) == []

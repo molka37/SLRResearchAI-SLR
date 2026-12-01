@@ -12,10 +12,11 @@ from slrresearch.protocol.query_planning.models import (
     RQQueryPlan,
     ValidationIssue,
 )
+from slrresearch.protocol.query_planning.picoc import FACET_TO_PICOC, picoc_from_maps, picoc_from_plan
 from slrresearch.protocol.query_planning.planner import build_query_plan, build_query_plan_from_maps
 
 __all__ = [
-    "Concept", "ConceptFacet", "ConceptRole", "ENGINES", "PlannedQuery", "QueryPlan", "QueryPlanningError",
+    "Concept", "ConceptFacet", "ConceptRole", "ENGINES", "FACET_TO_PICOC", "PlannedQuery", "QueryPlan", "QueryPlanningError",
     "RQConceptMap", "RQQueryPlan", "ValidationIssue", "build_query_plan", "build_query_plan_from_maps",
-    "to_legacy_queries",
+    "picoc_from_maps", "picoc_from_plan", "to_legacy_queries",
 ]

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
 
+from slrresearch.core.picoc import Picoc
 from slrresearch.protocol.query_planning.models import QueryPlan
 
 
@@ -28,6 +29,8 @@ class SearchPlanArtifact(BaseModel):
     queries: dict[str, str]
     # Plan structuré par RQ et par type de requête (optionnel : les anciens artefacts restent valides).
     query_plan: QueryPlan | None = None
+    # Périmètre PICOC du protocole, dérivé des concepts du plan (optionnel, comme query_plan).
+    picoc: Picoc | None = None
 
     @model_validator(mode="after")
     def validate_queries(self):

@@ -29,6 +29,10 @@ def parse_args():
     parser.add_argument("--interactive", action="store_true", help="live : arbitrage humain dans le terminal")
     parser.add_argument("--no-llm-screening", action="store_true", help="live : désactive le screening B (LLM)")
     parser.add_argument("--course-queries", action="store_true", help="live : garde les termes de recherche du TD02 (sujet du cours) au lieu de les dériver du sujet")
+    parser.add_argument("--no-picoc", action="store_true",
+                        help="screening sans PICOC : ni critères dans le prompt LLM, ni règle « population ET intervention » (comparaison)")
+    parser.add_argument("--no-llm-alone", action="store_true",
+                        help="screening : quand les règles n'ont aucun signal, toujours demander un humain (règle du TD05)")
     parser.add_argument("--no-llm-planner", action="store_true", help="live : planner déterministe")
     parser.add_argument("--no-llm-judge", action="store_true", help="live : TD08 sans juge LLM (règles seules)")
     parser.add_argument("--no-cache", action="store_true", help="live : désactive le cache disque des réponses LLM")
@@ -68,6 +72,10 @@ def main():
         kwargs["include_terms"] = set(args.include_terms)
     if args.exclude_terms is not None:
         kwargs["exclude_terms"] = set(args.exclude_terms)
+    if args.no_picoc:
+        kwargs["picoc_screening"] = False
+    if args.no_llm_alone:
+        kwargs["llm_alone_threshold"] = None
     if args.resume_from:
         kwargs.update(resume_from=args.resume_from, resume_dir=args.resume_dir)
     in_place = args.resume_from and (args.resume_dir is None or args.resume_dir.resolve() == args.workdir.resolve())

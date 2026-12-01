@@ -8,6 +8,7 @@ from slrresearch.pipeline.human_feedback import review_markdown
 from slrresearch.pipeline.slr_quality import quality_report_markdown, validated_execution
 from slrresearch.pipeline.stages.evidence import rag_payload
 from slrresearch.pipeline.stages.search import RQ_ENGINE, select_rq_queries
+from slrresearch.core.picoc import PICOC_ELEMENTS, PICOC_LABELS, Picoc
 from slrresearch.core.stats import format_proportion
 from slrresearch.rag.diagnostics import behaviour_markdown
 from slrresearch.reporting.agreement import screening_vs_human
@@ -17,6 +18,34 @@ from slrresearch.synthesis.td07_runtime import build_report_markdown
 
 def _demote(markdown: str, levels: int = 1) -> str:
     return "\n".join(("#" * levels + line) if line.startswith("#") else line for line in markdown.splitlines())
+
+
+def picoc_markdown(picoc: Picoc) -> list[str]:
+    """Sous-section « Périmètre PICOC » : concepts par élément, couverture par RQ, manques signalés."""
+    lines = ["", "### Périmètre PICOC", "",
+             "Dérivé des concepts de la décomposition des questions de recherche (aucun appel LLM supplémentaire) ; "
+             "il sert de critères d'éligibilité au screening LLM et au filtre à règles, qui n'inclut que si la "
+             "population ET l'intervention apparaissent (sauf option `--no-picoc`).", "",
+             "| Élément | Concepts (termes de recherche) | RQ |", "|---|---|---|"]
+    for name in PICOC_ELEMENTS:
+        items = picoc.element(name)
+        if not items:
+            lines.append(f"| {PICOC_LABELS[name]} | — *non précisé* | — |")
+            continue
+        concepts = "<br>".join(
+            f"{'**' + i.label + '**' if i.essential else i.label} ({', '.join(i.terms[:3])})" for i in items)
+        rqs = ", ".join(sorted({rq for i in items for rq in i.rq_ids}))
+        lines.append(f"| {PICOC_LABELS[name]} | {concepts} | {rqs} |")
+    lines += ["", "En gras : concept essentiel (sans lui, une étude ne répond pas à la RQ)."]
+    if picoc.rq_coverage:
+        lines += ["", "| RQ | " + " | ".join(PICOC_LABELS[e].split(" (")[0] for e in PICOC_ELEMENTS) + " |",
+                  "|---|" + ":---:|" * len(PICOC_ELEMENTS)]
+        for rq, covered in picoc.rq_coverage.items():
+            lines.append(f"| {rq} | " + " | ".join("✓" if e in covered else "·" for e in PICOC_ELEMENTS) + " |")
+    for rq, missing in picoc.rq_missing_required().items():
+        names = " et ".join(PICOC_LABELS[e].split(" (")[0].lower() for e in missing)
+        lines.append(f"\n> ⚠️ {rq} ne précise pas de {names} : son périmètre est flou, la sélection s'appuie sur les autres RQ.")
+    return lines
 
 
 def build_slr_report(run: RunState, synthesis, evidence: list[EvidenceItem]) -> str:
@@ -39,6 +68,8 @@ def build_slr_report(run: RunState, synthesis, evidence: list[EvidenceItem]) -> 
         lines += ["", f"Statut du contrôle de forme : `{run.question_status}`."]
 
     plan = run.plan
+    if plan and plan.picoc and not plan.picoc.is_empty():
+        lines += picoc_markdown(plan.picoc)
     if plan:
         lines += ["", "## 2. Stratégie de recherche", ""]
         if len(set(plan.queries.values())) == 1:
@@ -97,6 +128,10 @@ def build_slr_report(run: RunState, synthesis, evidence: list[EvidenceItem]) -> 
         if screening:
             s = screening.stats
             lines += ["", f"Décisions automatiques : {s['automatic']} ; humaines : {s['human']} ; en attente : {s['pending']}."]
+            if s.get("llm_alone"):
+                lines.append(f"Dont {s['llm_alone']} décision(s) prise(s) par l'analyse LLM seule : le filtre à règles n'avait "
+                             "aucun signal, le LLM était catégorique (confiance ≥ seuil) et sa citation a été vérifiée "
+                             "dans le titre ou le résumé (`auto_rule = llm_alone` dans `screening_details.json`).")
             if s["llm_used"]:
                 lines.append(f"Filtre à règles et analyse LLM d'accord sur {s['ab_agreement']} article(s), en désaccord sur {s['ab_disagreement']} ; échecs d'appel LLM : {s['llm_errors']}.")
                 vs_human = screening_vs_human(screening.details)

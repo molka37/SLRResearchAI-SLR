@@ -26,12 +26,14 @@ python run_slr.py --offline          # replays data/course_artifacts/, determini
 python run_slr.py --live --topic "..." [--interactive] [--no-cache] [--no-llm-judge] ...
 python run_slr.py --live --topic "..." --resume-from screening [--resume-dir runs/<run>]  # reprise (défaut : sur place)
 python run_slr.py --live --topic "..." --max-llm-calls 150 [--no-feedback]   # plafond d'appels LLM ; sans rétroaction
+python run_slr.py --live --topic "..." --no-picoc   # screening LLM sans les critères PICOC (comparaison avant/après)
 
 python scripts/run_query_planning.py --mock      # query generation only, zero LLM calls
 python scripts/run_query_planning.py --live      # real Groq call(s): one in JSON mode (gpt-oss), capped by --max-calls
 python scripts/calculate_metrics.py              # metrics (incl. Cohen's kappa) from a run directory
 python scripts/compare_query_planning.py --live  # before/after query comparison only (up to 4 Groq calls); --replay <dir> = no call
 python scripts/evaluate_rag.py --label "..."  # RAG benchmark (no LLM/network) → data/rag_benchmark/history.jsonl + docs/RAG_METRIQUES.md
+python scripts/compare_picoc_screening.py --replay data/picoc_screening/20261201-pdm  # screening sans/avec PICOC, 0 appel (--live : 2×N appels Groq, ask first)
 python scripts/replay_rag.py <run_dir> <out.json>  # real RAG-only replay on a live run (~1 Groq call per (RQ, paper)); ask first
 ```
 
@@ -160,6 +162,18 @@ RQ-driven query generation: decomposition into concepts/facets → boolean query
   deliberately exempt from the essential-concept and redundancy checks in `validator.py`.
 - The planner uses `SLRComponents.query_model` (`tune_for_planning`: for gpt-oss models, JSON mode, larger
   output budget, low reasoning). In JSON mode the tool-call structured output is skipped (one LLM call).
+- PICOC (`query_planning/picoc.py`, contract `core/picoc.py`): derived from the concept facets with zero extra LLM
+  call (task/data → Population, technology/method → Intervention, baseline → Comparison, outcome → Outcome,
+  context → Context). Stored in `SearchPlanArtifact.picoc` (`search_plan.json`), shown in the report (section 1,
+  « Périmètre PICOC », with per-RQ coverage and a warning when an RQ lacks population or intervention) and the UI
+  Sources tab, and passed to the LLM screening as eligibility criteria (`SLRConfig.picoc_screening`, `--no-picoc`
+  to compare). Without a PICOC the screening prompt is byte-identical to the TD05 one (cache entries kept).
+  With a PICOC the rule filter A includes only when a population AND an intervention term appear (whole words,
+  accent-folded; `picoc_rule_decisions`); explicit user include terms still suffice alone. When A abstains
+  (no signal, abstract present) a confident LLM decision (≥ `SLRConfig.llm_alone_threshold` 0.80, verified
+  quote, no human request) is applied alone (`auto_rule="llm_alone"`, `stats.llm_alone`; `--no-llm-alone` =
+  TD05 rule). `ScreeningRecord.decided_by` stays `automatic`/`human` (fixed contract).
+  Measured effect and limits: `docs/AMELIORATION_PICOC.md`.
 - `runner.py` + `scripts/run_query_planning.py` run planning in isolation. Regression tests replay a real Groq
   response (`tests/protocol/fixtures/pdm_live_gpt_oss_20b.json`). Measurements and limits:
   `docs/AMELIORATION_REQUETES.md`.
