@@ -6,6 +6,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field, field_validator
 
 from slrresearch.core.picoc import Picoc
+from slrresearch.core.untrusted import injection_signals, sanitize_untrusted
 from slrresearch.screening.artifacts import PaperRecord
 from slrresearch.screening.screening_agent import ScreeningDecision
 
@@ -90,8 +91,8 @@ def build_screening_messages(
         f"Mots-clés indicatifs d'exclusion : {', '.join(sorted(exclusion_terms))}\n"
         f"{_picoc_block(picoc)}"
         f"Identifiant technique à recopier exactement : {paper.id}\n"
-        f"Titre : {paper.title}\n"
-        f"Résumé : {paper.abstract or '[ABSENT]'}"
+        f"Titre : {sanitize_untrusted(paper.title)}\n"
+        f"Résumé : {sanitize_untrusted(paper.abstract) or '[ABSENT]'}"
     )
     return [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
 
@@ -124,6 +125,19 @@ def validate_grounding(paper: PaperRecord, decision: LLMScreeningDecision) -> No
         raise ValueError("Preuve LLM absente du titre et du résumé")
 
 
+def suspected_injection_decision(paper: PaperRecord, signals: list[str]) -> LLMScreeningDecision:
+    """Titre ou résumé contenant une consigne adressée au modèle : le LLM n'est pas appelé (il ne lit jamais
+    la consigne) et l'article est renvoyé à l'humain, qui décide sur pièce."""
+    return LLMScreeningDecision(
+        paper_id=paper.id,
+        decision="uncertain",
+        confidence=0.0,
+        reasons=[f"Contrôle local : injection de consigne suspectée ({'; '.join(signals)})"],
+        evidence="",
+        needs_human_review=True,
+    )
+
+
 def screen_with_llm(
     model,
     paper: PaperRecord,
@@ -132,6 +146,8 @@ def screen_with_llm(
     exclusion_terms: set[str],
     picoc: Picoc | None = None,
 ) -> LLMScreeningDecision:
+    if suspicious := injection_signals(f"{paper.title}\n{paper.abstract or ''}"):
+        return suspected_injection_decision(paper, suspicious)
     decision = invoke_structured_screening(
         model, paper, topic, inclusion_terms, exclusion_terms, picoc
     )

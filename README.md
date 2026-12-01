@@ -10,6 +10,7 @@ en direct, puis vous téléchargez le rapport et les références.
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env        # renseigner GROQ_API_KEY (ou la saisir dans l'interface)
+python scripts/hash_password.py   # mot de passe de l'interface → ligne SLR_UI_PASSWORD_HASH=… à coller dans .env
 streamlit run app.py
 ```
 
@@ -22,8 +23,9 @@ Sous Windows (PowerShell), l'environnement s'active avec `.venv\Scripts\Activate
 
 ## Interface
 
-0. **Connexion** : identifiant et mot de passe (par défaut `admin` / `admin`, modifiables via
-   `SLR_UI_USER` et `SLR_UI_PASSWORD` dans `.env`).
+0. **Connexion** : identifiant (`SLR_UI_USER`, défaut `admin`) et mot de passe défini dans `.env`
+   (`SLR_UI_PASSWORD_HASH`, ou `SLR_UI_PASSWORD` d'au moins 10 caractères). Aucun mot de passe par défaut ;
+   blocage de 5 min après 5 échecs. Détails : [docs/SECURITE.md](docs/SECURITE.md).
 1. **Accueil** : un champ pour le sujet, un bouton, les sept agents présentés.
 2. **Analyse en direct** : barre de progression, agent actif et ce qu'il fait, activité en temps réel
    (bases interrogées, documents lus, appels au modèle), durée de chaque agent.

@@ -18,6 +18,7 @@ from typing import Callable
 
 from pydantic import BaseModel, Field
 
+from slrresearch.core.untrusted import looks_like_injection
 from slrresearch.documents.text_cleaning import garbled_ratio, reference_density
 from slrresearch.rag.rag_models import ProposedEvidence
 
@@ -149,6 +150,8 @@ def _is_usable(sentence: str) -> bool:
         and not _INLINE_CALLS.search(sentence)
         and garbled_ratio(sentence) < 0.1
         and sum(ch.isalpha() for ch in sentence) / len(sentence) > 0.6
+        # Une consigne adressée au modèle n'est jamais une preuve : elle n'est pas proposée au LLM.
+        and not looks_like_injection(sentence)
     )
 
 

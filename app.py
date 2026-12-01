@@ -740,6 +740,8 @@ def login_view() -> None:
     _, col, _ = st.columns([1, 1.2, 1])
     with col:
         hero("SLRResearchAI", "Connexion", "Identifiez-vous pour accéder à l'interface.")
+        if problem := auth.configuration_problem():
+            st.warning(problem)
         with st.form("login_form"):
             user = st.text_input("Identifiant", key="login_user")
             password = st.text_input("Mot de passe", type="password", key="login_password")
@@ -749,7 +751,10 @@ def login_view() -> None:
                 st.session_state[auth.SESSION_KEY] = user.strip()
                 st.session_state.pop("login_password", None)
                 st.rerun()
-            st.error("Identifiant ou mot de passe incorrect.")
+            if wait := auth.lock_remaining(user):
+                st.error(f"Trop d'échecs : identifiant bloqué, réessayez dans {wait // 60 + 1} min.")
+            else:
+                st.error("Identifiant ou mot de passe incorrect.")
 
 
 def logout() -> None:

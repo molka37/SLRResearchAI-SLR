@@ -37,6 +37,7 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 15. Chunks de 2 000 caractères (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.4 | 0.7 | 0.9 | 0.9 | 0.67 | 0.803 | 0.9 | 0.9 |
 | 16. Reranking sur 5 candidats, cache froid (configuration live finale) (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.9 | 0.8 | 1.0 | 1.0 | 0.95 | 0.9 | 1.0 | 1.0 |
 | 17. Précision du contexte@k et précision/rappel des preuves réelles (configuration live finale) (`1d68887`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.9 | 0.8 | 1.0 | 1.0 | 0.95 | 0.9 | 1.0 | 1.0 |
+| 18. Sécurité : phrases contenant une consigne au modèle écartées des candidats (`5cf3109`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.9 | 0.8 | 1.0 | 1.0 | 0.95 | 0.9 | 1.0 | 1.0 |
 
 | Mesure | Sondes : temps FR (s) | Réponse au rang 1 (FR) | Réponse au rang 1 (EN) | Réponse dans le top 3 (FR) | Réponse dans le top 3 (EN) | MRR des chunks (FR) | MRR des chunks (EN) | Temps du banc EN (s) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -62,6 +63,7 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 15. Chunks de 2 000 caractères (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 2.3 | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | 1.2 |
 | 16. Reranking sur 5 candidats, cache froid (configuration live finale) (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 188 | 0.889 | 0.889 | 1.0 | 1.0 | 0.926 | 0.944 | 78 |
 | 17. Précision du contexte@k et précision/rappel des preuves réelles (configuration live finale) (`1d68887`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 2.6 | 0.889 | 0.889 | 1.0 | 1.0 | 0.926 | 0.944 | 1.4 |
+| 18. Sécurité : phrases contenant une consigne au modèle écartées des candidats (`5cf3109`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 4.4 | 0.889 | 0.889 | 1.0 | 1.0 | 0.926 | 0.944 | 2.5 |
 
 | Mesure | Paires rerankées, preuves RQ (FR) | Temps reranker, preuves RQ (FR, s) | Temps reranker, sondes (FR, s) | Contexte moyen (EN, car.) | Réponses entières dans un chunk | Réponses proposables au LLM | Citation presque exacte → relecture | Citation d'un autre article → rejet |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -87,6 +89,7 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 15. Chunks de 2 000 caractères (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | — | — | — | 3962 | 1.0 | 1.0 | 1.0 | 1.0 |
 | 16. Reranking sur 5 candidats, cache froid (configuration live finale) (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 51 | 91 | 184 | 3142 | 1.0 | 1.0 | 1.0 | 1.0 |
 | 17. Précision du contexte@k et précision/rappel des preuves réelles (configuration live finale) (`1d68887`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0 | 0.0 | 0.0 | 3142 | 1.0 | 1.0 | 1.0 | 1.0 |
+| 18. Sécurité : phrases contenant une consigne au modèle écartées des candidats (`5cf3109`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0 | 0.0 | 0.0 | 3142 | 1.0 | 1.0 | 1.0 | 1.0 |
 
 | Mesure | Couples trouvés (FR) | Couples trouvés (EN) | Couples texte intégral (FR) | Couples texte intégral (EN) | MRR (FR) | MRR (EN) | Réponses dans le contexte (FR) | Réponses dans le contexte (EN) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -112,6 +115,7 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 15. Chunks de 2 000 caractères (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.352 | 0.352 | 0.889 | 1.0 |
 | 16. Reranking sur 5 candidats, cache froid (configuration live finale) (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.291 | 0.295 | 0.833 | 0.889 |
 | 17. Précision du contexte@k et précision/rappel des preuves réelles (configuration live finale) (`1d68887`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.291 | 0.295 | 0.833 | 0.889 |
+| 18. Sécurité : phrases contenant une consigne au modèle écartées des candidats (`5cf3109`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.291 | 0.295 | 0.833 | 0.889 |
 
 | Mesure | Précision du contexte@k (FR) | Précision du contexte@k (EN) | Précision du contexte@k, textes intégraux (FR) | Précision du contexte@k, textes intégraux (EN) | Passages par contexte (EN) | Passages par contexte, textes intégraux (EN) | Preuves oracle (EN) | Phrases réutilisées entre RQ (EN) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -137,6 +141,7 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 15. Chunks de 2 000 caractères (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | — | — | — | — | — | — | 12 | 1 |
 | 16. Reranking sur 5 candidats, cache froid (configuration live finale) (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | — | — | — | — | — | — | 12 | 1 |
 | 17. Précision du contexte@k et précision/rappel des preuves réelles (configuration live finale) (`1d68887`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.733 | 0.786 | 0.5 | 0.571 | 1.889 | 3.5 | 12 | 1 |
+| 18. Sécurité : phrases contenant une consigne au modèle écartées des candidats (`5cf3109`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.733 | 0.786 | 0.5 | 0.571 | 1.889 | 3.5 | 12 | 1 |
 
 | Mesure | Contexte moyen, car. (EN) | Budget épuisé (EN) | Réparation quality→rag réussie (FR) | Réparation quality→rag réussie (EN) |
 |---|---:|---:|---:|---:|
@@ -162,6 +167,7 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 15. Chunks de 2 000 caractères (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3962 | 0.833 | 1.0 | 1.0 |
 | 16. Reranking sur 5 candidats, cache froid (configuration live finale) (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3142 | 0.833 | 1.0 | 1.0 |
 | 17. Précision du contexte@k et précision/rappel des preuves réelles (configuration live finale) (`1d68887`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3142 | 0.833 | 1.0 | 1.0 |
+| 18. Sécurité : phrases contenant une consigne au modèle écartées des candidats (`5cf3109`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3142 | 0.833 | 1.0 | 1.0 |
 
 ## Preuves réelles : précision, rappel et abstentions (rejeux avec le LLM)
 

@@ -12,6 +12,7 @@ logging.getLogger("pypdf").setLevel(logging.ERROR)
 logger = logging.getLogger(__name__)
 
 GARBLED_PAGE_THRESHOLD = 0.2
+MAX_PDF_PAGES = 300
 
 
 def _extract(reader: PdfReader, mode: str | None) -> list[str]:
@@ -35,6 +36,8 @@ def extract_pdf_pages(source: str | Path | BinaryIO) -> list[str]:
     - les pages restées illisibles sont vidées (numérotation conservée) et journalisées.
     """
     reader = PdfReader(source)
+    if len(reader.pages) > MAX_PDF_PAGES:  # un article fait rarement plus de 100 pages : fichier piégé ou hors sujet
+        raise ValueError(f"PDF trop long ({len(reader.pages)} pages, plafond {MAX_PDF_PAGES})")
     pages = _extract(reader, None)
     if not pages:
         raise ValueError("Le PDF ne contient aucune page")

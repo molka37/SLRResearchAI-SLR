@@ -185,6 +185,17 @@ Each UI run writes to `runs/<timestamp>-live/` (never overwritten; `SLR_RUNS_DIR
 the CLI writes to `runs/latest/` (wiped each run). Contents: `slr_report.md`, `artifacts/*.json`,
 `exports/` (BibTeX/RIS/CSV), `prisma_flow.svg`. `runs/` and `.cache/` are git-ignored.
 
+### Security (`docs/SECURITE.md`)
+
+- UI auth (`ui/auth.py`): no default password; `SLR_UI_PASSWORD_HASH` (PBKDF2, `scripts/hash_password.py`) or a
+  strong `SLR_UI_PASSWORD`; 5 failures lock the user 5 min. Never commit `.env` (`tests/test_no_secrets.py` fails
+  on any tracked key).
+- Any download of a URL coming from metadata or HTML goes through `documents/safe_download.py`
+  (`safe_client` + `bounded_get`: public addresses only, redirects re-checked, size cap).
+- Paper text is untrusted: new prompts that embed titles/abstracts/chunks use `core/untrusted.sanitize_untrusted`
+  and treat `injection_signals` as "route to human / not evidence", never as instructions.
+- Dependencies: `python scripts/audit_dependencies.py` (pip-audit on `requirements-lock.txt`; `--lock` regenerates it).
+
 ### Tests
 
 `tests/` mirrors `slrresearch/`. Tests must not hit the network or an LLM: use the offline components,

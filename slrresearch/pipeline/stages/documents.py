@@ -11,6 +11,7 @@ from typing import Callable
 import httpx
 
 from slrresearch.documents.pdf_loader import extract_pdf_pages
+from slrresearch.documents.safe_download import bounded_get, safe_client
 from slrresearch.documents.text_cleaning import match_key
 from slrresearch.rag.rag_artifacts import DocumentManifest, DocumentRecord, SourceDocument
 from slrresearch.screening.artifacts import PaperRecord as ArtifactPaper
@@ -27,18 +28,18 @@ PDF_META = re.compile(r'<meta[^>]+name=["\']citation_pdf_url["\'][^>]+content=["
 
 
 def _try_pdf(client: httpx.Client, url: str) -> list[str] | None:
-    """Télécharge `url` ; suit <meta citation_pdf_url> si c'est une page HTML ; None si pas un PDF."""
-    response = client.get(url)
-    response.raise_for_status()
-    if not response.content.startswith(b"%PDF"):
-        match = PDF_META.search(response.text[:200_000])
+    """Télécharge `url` ; suit <meta citation_pdf_url> si c'est une page HTML ; None si pas un PDF.
+
+    Lecture plafonnée (`bounded_get`) ; l'adresse de chaque requête est contrôlée par le client (`safe_client`)."""
+    _, body = bounded_get(client, url)
+    if not body.startswith(b"%PDF"):
+        match = PDF_META.search(body[:200_000].decode("utf-8", errors="replace"))
         if not match:
             return None
-        response = client.get(str(httpx.URL(url).join(match.group(1))))
-        response.raise_for_status()
-        if not response.content.startswith(b"%PDF"):
+        _, body = bounded_get(client, str(httpx.URL(url).join(match.group(1))))
+        if not body.startswith(b"%PDF"):
             return None
-    return extract_pdf_pages(BytesIO(response.content))
+    return extract_pdf_pages(BytesIO(body))
 
 
 def open_access_pdf_urls(client: httpx.Client, doi: str) -> list[str]:
@@ -69,7 +70,7 @@ def http_pdf_fetcher(paper: ArtifactPaper) -> list[str] | None:
         return None
     last_error: Exception | None = None
     tried: set[str] = set()
-    with httpx.Client(follow_redirects=True, timeout=30, headers=PDF_HEADERS) as client:
+    with safe_client(timeout=30, headers=PDF_HEADERS) as client:
         def attempt(url: str):
             nonlocal last_error
             if url in tried:
