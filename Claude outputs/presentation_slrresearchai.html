@@ -5,209 +5,248 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SLRResearchAI — Présentation</title>
 <!--
-  Présentation autonome : un seul fichier, aucune dépendance externe (polices système, icônes SVG intégrées).
-  Navigation : ← / → / Espace / PageUp / PageDown / Origine / Fin · F = plein écran · glisser sur écran tactile.
-  Toutes les valeurs chiffrées proviennent du dépôt : README.md, CLAUDE.md, docs/*.md,
-  data/rag_benchmark/*, runs/20261125-134636-live/, runs/query_planning/20261127-133421-compare/.
+  Présentation autonome (un seul fichier, aucune dépendance externe).
+  Version « projection » : peu de texte par diapo, corps ≥ 18 px sur une scène 1280×720.
+  Navigation : ← / → / Espace / PageUp / PageDown / Origine / Fin · F = plein écran
+               N = notes du présentateur · glisser sur écran tactile.
+  Sources des chiffres et des choix techniques : README.md, CLAUDE.md, docs/*.md, data/rag_benchmark/*,
+  runs/20261125-134636-live/, runs/query_planning/20261127-133421-compare/, et le code
+  (pipeline/slr_components.py, rag/retrieval.py, rag/chunking.py, rag/rag_pipeline.py,
+  protocol/query_planning/*, synthesis/plan_and_execute.py, quality/orchestrator.py).
 -->
 <style>
-/* =========================================================
-   1. CHARTE GRAPHIQUE
-   ========================================================= */
+/* ========== 1. CHARTE ========== */
 :root{
   --ink:#0F172A; --ink2:#334155; --ink3:#64748B; --ink4:#94A3B8;
-  --line:#E2E8F0; --line2:#EEF2F7;
-  --bg:#FFFFFF; --bg2:#F8FAFC;
+  --line:#E2E8F0; --line2:#EEF2F7; --bg:#FFFFFF; --bg2:#F8FAFC;
   --navy:#0B1F4B; --navy2:#1E3A8A;
   --blue:#2563EB; --blue-s:#EFF4FF; --blue-b:#C7D7FE;
   --em:#059669; --em-s:#ECFDF5; --em-b:#A7F3D0;
   --amb:#B45309; --amb-s:#FFFBEB; --amb-b:#FDE68A;
+  --red:#B91C1C; --red-s:#FEF2F2; --red-b:#FECACA;
+  --vio:#6D28D9; --vio-s:#F5F3FF; --vio-b:#DDD6FE;
   --sans:"Inter","Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;
   --mono:"JetBrains Mono","Cascadia Code",Consolas,ui-monospace,monospace;
-  --shadow:0 1px 2px rgba(15,23,42,.04),0 6px 20px rgba(15,23,42,.06);
+  --shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px rgba(15,23,42,.07);
   --ease:cubic-bezier(.22,.8,.26,1);
 }
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{width:100vw;height:100vh;overflow:hidden;background:var(--bg);}
+html,body{width:100vw;height:100vh;overflow:hidden;background:var(--bg)}
 body{font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased;user-select:none}
 
-/* =========================================================
-   2. SCÈNE : 1280×720 mis à l'échelle de la fenêtre
-   ========================================================= */
-#stage{position:absolute;left:50%;top:50%;width:1280px;height:720px;
-  transform:translate(-50%,-50%) scale(var(--s,1));transform-origin:center center}
-.slide{position:absolute;inset:0;background:var(--bg);display:flex;flex-direction:column;
-  padding:46px 64px 30px;opacity:0;visibility:hidden;transform:translateX(48px);
+/* ========== 2. SCÈNE 1280×720 ========== */
+#stage{position:absolute;left:50%;top:50%;width:1280px;height:720px;transform:translate(-50%,-50%) scale(var(--s,1))}
+.slide{position:absolute;inset:0;background:var(--bg);display:flex;flex-direction:column;padding:50px 72px 44px;
+  opacity:0;visibility:hidden;transform:translateX(48px);
   transition:opacity .55s var(--ease),transform .55s var(--ease),visibility 0s linear .55s}
 .slide.before{transform:translateX(-48px)}
 .slide.active{opacity:1;visibility:visible;transform:none;transition:opacity .55s var(--ease),transform .55s var(--ease)}
-
-/* Apparition échelonnée des éléments marqués .rv (délai via --d) */
-.rv{opacity:0;transform:translateY(14px)}
-.slide.active .rv{animation:rise .6s var(--ease) forwards;animation-delay:calc(var(--d,0) * 90ms + 120ms)}
+.rv{opacity:0;transform:translateY(16px)}
+.slide.active .rv{animation:rise .6s var(--ease) forwards;animation-delay:calc(var(--d,0) * 110ms + 120ms)}
 @keyframes rise{to{opacity:1;transform:none}}
+.notes{display:none}
 
-/* =========================================================
-   3. ÉLÉMENTS COMMUNS
-   ========================================================= */
-.head{display:flex;align-items:flex-start;gap:22px;margin-bottom:22px}
-.head .no{font-family:var(--mono);font-size:13px;font-weight:600;color:var(--blue);
-  border:1px solid var(--blue-b);background:var(--blue-s);border-radius:7px;padding:5px 9px;margin-top:4px}
-.kicker{font-size:11.5px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--blue);margin-bottom:8px}
-h2{font-size:32px;line-height:1.15;font-weight:700;letter-spacing:-.022em;color:var(--ink)}
+/* ========== 3. TYPOGRAPHIE ========== */
+.kicker{font-size:16px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--blue);margin-bottom:10px}
+h2{font-size:42px;line-height:1.12;font-weight:800;letter-spacing:-.025em;color:var(--navy);max-width:1136px}
 h2 em{font-style:normal;color:var(--blue)}
-.lede{font-size:15.5px;color:var(--ink2);line-height:1.5;margin-top:8px;max-width:1000px}
-.lede b{color:var(--ink)}
-.body{flex:1;min-height:0;display:flex;flex-direction:column}
-.foot{display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);
-  padding-top:11px;padding-right:150px;font-size:11.5px;color:var(--ink3)}
-.foot b{color:var(--ink2);font-weight:600}
-.foot .src{font-family:var(--mono);font-size:10.5px;color:var(--ink4)}
+.head{margin-bottom:28px}
+.body{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:center}
+.t{font-size:21px;line-height:1.4;color:var(--ink2)} .t b{color:var(--ink)}
+.small{font-size:18px;line-height:1.4;color:var(--ink3)} .small b{color:var(--ink2)}
+.big{font-size:60px;font-weight:800;letter-spacing:-.035em;line-height:1;color:var(--navy)}
+.big.em{color:var(--em)} .big.amb{color:var(--amb)} .big.blue{color:var(--blue)}
+.big small{font-size:28px;color:var(--ink3);font-weight:700;letter-spacing:0}
 
-.card{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:18px 20px;box-shadow:var(--shadow)}
-.card.soft{background:var(--bg2);box-shadow:none}
-.card h4{font-size:15px;font-weight:700;margin-bottom:6px;display:flex;align-items:center;gap:9px}
-.card p{font-size:13.5px;line-height:1.5;color:var(--ink2)}
-.card p b{color:var(--ink)}
-.ico{width:34px;height:34px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;
-  background:var(--blue-s);color:var(--blue);flex:none}
-.ico.em{background:var(--em-s);color:var(--em)} .ico.amb{background:var(--amb-s);color:var(--amb)}
-.ico.navy{background:var(--navy);color:#fff}
-.ico svg{width:18px;height:18px}
-svg.i{width:16px;height:16px;flex:none}
-.tag{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:.06em;
-  text-transform:uppercase;border-radius:6px;padding:4px 8px;background:var(--blue-s);color:var(--blue)}
-.tag.em{background:var(--em-s);color:var(--em)} .tag.amb{background:var(--amb-s);color:var(--amb)}
-.tag.gray{background:var(--line2);color:var(--ink3)}
-code,.mono{font-family:var(--mono);font-size:.9em}
-code{background:var(--line2);border-radius:4px;padding:1px 5px;color:var(--navy2)}
-ul.pts{list-style:none;display:flex;flex-direction:column;gap:7px}
-ul.pts li{position:relative;padding-left:16px;font-size:13px;line-height:1.45;color:var(--ink2)}
-ul.pts li::before{content:"";position:absolute;left:0;top:7px;width:6px;height:6px;border-radius:50%;background:var(--blue)}
-ul.pts.em li::before{background:var(--em)} ul.pts.amb li::before{background:var(--amb)}
-ul.pts li b{color:var(--ink)}
-.g2{display:grid;grid-template-columns:1fr 1fr;gap:18px}
-.g3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
-.g4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
-.note{font-size:12px;color:var(--ink3);line-height:1.45}
-.note b{color:var(--ink2)}
-.callout{border-left:3px solid var(--blue);background:var(--blue-s);border-radius:0 10px 10px 0;padding:12px 16px;font-size:13.5px;color:var(--ink2);line-height:1.5}
+/* ========== 4. COMPOSANTS ========== */
+.card{background:var(--bg);border:1px solid var(--line);border-radius:18px;padding:24px 26px;box-shadow:var(--shadow)}
+.card.em{background:var(--em-s);border-color:var(--em-b);box-shadow:none}
+.card.navy{background:var(--navy);border-color:var(--navy);color:#fff}
+.card h3{font-size:25px;font-weight:800;letter-spacing:-.015em;color:var(--ink);margin-bottom:10px}
+.card.navy h3{color:#fff}
+.ico{width:50px;height:50px;border-radius:14px;display:inline-flex;align-items:center;justify-content:center;background:var(--blue-s);color:var(--blue);flex:none}
+.ico svg{width:27px;height:27px}
+.ico.em{background:var(--em-s);color:var(--em)} .ico.amb{background:var(--amb-s);color:var(--amb)} .ico.vio{background:var(--vio-s);color:var(--vio)}
+svg.i{width:22px;height:22px;flex:none}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:26px}
+.g3{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}
+.g4{display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
+.tag{display:inline-flex;align-items:center;gap:8px;font-size:15px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;
+  border-radius:8px;padding:5px 11px;background:var(--blue-s);color:var(--blue)}
+.tag.amb{background:var(--amb-s);color:var(--amb)} .tag.em{background:var(--em-s);color:var(--em)} .tag.vio{background:var(--vio-s);color:var(--vio)}
+.tool{display:inline-block;font-family:var(--mono);font-size:16px;color:var(--navy2);background:var(--line2);border-radius:8px;padding:5px 9px;line-height:1.35}
+.callout{border-left:5px solid var(--blue);background:var(--blue-s);border-radius:0 14px 14px 0;padding:16px 22px;font-size:21px;line-height:1.4;color:var(--ink2)}
 .callout b{color:var(--ink)}
-.callout.amb{border-left-color:var(--amb);background:var(--amb-s)}
-.callout.em{border-left-color:var(--em);background:var(--em-s)}
-.delta{font-family:var(--mono);font-size:12px;font-weight:600;color:var(--em);background:var(--em-s);
-  border-radius:6px;padding:3px 7px;display:inline-block}
-.delta.amb{color:var(--amb);background:var(--amb-s)}
+.callout.em{border-left-color:var(--em);background:var(--em-s)} .callout.amb{border-left-color:var(--amb);background:var(--amb-s)}
+ul.big-list{list-style:none;display:flex;flex-direction:column;gap:20px}
+ul.big-list li{display:flex;gap:16px;align-items:center;font-size:22px;line-height:1.35;color:var(--ink2)}
+ul.big-list li b{color:var(--ink)}
 
-/* =========================================================
-   4. DIAPO DE TITRE / CONCLUSION
-   ========================================================= */
-.cover{padding:0;flex-direction:row;background:var(--bg)}
-.cover .left{flex:1.25;padding:70px 64px 50px 80px;display:flex;flex-direction:column;justify-content:center}
-.cover .right{flex:1;background:var(--bg2);border-left:1px solid var(--line);position:relative;overflow:hidden;
-  display:flex;align-items:center;justify-content:center}
-.brand{display:flex;align-items:center;gap:10px;font-size:12px;font-weight:700;letter-spacing:.22em;text-transform:uppercase;color:var(--navy2);margin-bottom:30px}
-.brand .dot{width:10px;height:10px;border-radius:3px;background:var(--blue);box-shadow:14px 0 0 var(--em)}
-.cover h1{font-size:62px;line-height:1.02;font-weight:800;letter-spacing:-.035em;color:var(--navy)}
+/* Badges de type : agent / workflow / appel LLM / code */
+.type{display:inline-flex;align-items:center;gap:7px;font-size:15px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;
+  border-radius:999px;padding:5px 12px;border:1.5px solid}
+.type.ag{color:var(--vio);background:var(--vio-s);border-color:var(--vio-b)}
+.type.wf{color:var(--navy2);background:var(--blue-s);border-color:var(--blue-b)}
+.type.llm{color:var(--amb);background:var(--amb-s);border-color:var(--amb-b)}
+.type.code{color:var(--ink3);background:var(--bg2);border-color:var(--line)}
+
+/* ========== 5. COUVERTURE ========== */
+.cover{padding:0;flex-direction:row}
+.cover .left{flex:1.3;padding:60px 56px 60px 84px;display:flex;flex-direction:column;justify-content:center}
+.cover .right{flex:1;background:var(--bg2);border-left:1px solid var(--line);display:flex;align-items:center;justify-content:center}
+.brand{display:flex;align-items:center;gap:12px;font-size:16px;font-weight:700;letter-spacing:.2em;text-transform:uppercase;color:var(--navy2);margin-bottom:30px}
+.brand .dot{width:12px;height:12px;border-radius:3px;background:var(--blue);box-shadow:16px 0 0 var(--em);margin-right:16px}
+.cover h1{font-size:76px;line-height:1;font-weight:800;letter-spacing:-.04em;color:var(--navy)}
 .cover h1 span{color:var(--blue)}
-.cover .sub{font-size:21px;line-height:1.45;color:var(--ink2);margin-top:22px;max-width:600px}
-.cover .rule{width:56px;height:4px;border-radius:2px;background:linear-gradient(90deg,var(--blue),var(--em));margin:32px 0 24px}
-.meta{display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--ink2)}
-.meta div{display:flex;gap:10px;align-items:center}
-.meta svg{color:var(--blue)}
-.chips{display:flex;flex-wrap:wrap;gap:10px;margin-top:30px}
-.chip{font-size:12.5px;font-weight:600;color:var(--navy2);background:var(--bg);border:1px solid var(--line);
-  border-radius:999px;padding:7px 13px;display:inline-flex;align-items:center;gap:7px}
-.chip svg{color:var(--em)}
+.cover .sub{font-size:28px;line-height:1.35;color:var(--ink2);margin-top:24px;max-width:620px}
+.cover .rule{width:64px;height:5px;border-radius:3px;background:linear-gradient(90deg,var(--blue),var(--em));margin:34px 0 28px}
+.meta{display:flex;flex-direction:column;gap:12px;font-size:21px;color:var(--ink2)}
+.meta div{display:flex;gap:12px;align-items:center} .meta svg{color:var(--blue)} .meta b{color:var(--ink)}
+.agents{display:flex;flex-direction:column;gap:12px;width:340px}
+.agents div{display:flex;align-items:center;gap:16px;background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:12px 18px;box-shadow:var(--shadow);font-size:22px;font-weight:700;color:var(--ink)}
+.agents span{font-family:var(--mono);font-size:16px;color:var(--blue);width:26px}
 
-/* Pile d'agents décorative (diapo 1) */
-.orbit{display:flex;flex-direction:column;gap:9px;width:330px}
-.orbit .ag{display:flex;align-items:center;gap:12px;background:var(--bg);border:1px solid var(--line);border-radius:12px;
-  padding:10px 14px;box-shadow:var(--shadow);font-size:13.5px;font-weight:600;color:var(--ink)}
-.orbit .ag small{display:block;font-weight:500;color:var(--ink3);font-size:11.5px;margin-top:1px}
-.orbit .ag .n{font-family:var(--mono);font-size:11px;color:var(--blue);width:20px}
-.orbit .ag:nth-child(odd){margin-left:22px}
+/* ========== 6. SPÉCIFIQUES ========== */
+.agent{display:flex;flex-direction:column;gap:12px}
+.agent .top{display:flex;align-items:center;gap:12px}
+.agent .top h3{margin:0}
+.agent p{font-size:20px;line-height:1.38;color:var(--ink2)} .agent p b{color:var(--ink)}
+.agent .llmrole{margin-top:auto;font-size:18px;line-height:1.35;color:var(--ink3);border-top:1px dashed var(--line);padding-top:10px}
+.agent .llmrole b{color:var(--amb)}
 
-/* =========================================================
-   5. COMPOSANTS SPÉCIFIQUES
-   ========================================================= */
-/* Diapo 2 : avant / chiffres de départ */
-.bigstat{font-size:40px;font-weight:800;letter-spacing:-.03em;line-height:1;color:var(--navy)}
-.bigstat.amb{color:var(--amb)}
-.bigstat small{font-size:16px;font-weight:600;color:var(--ink3);letter-spacing:0}
-.statlbl{font-size:12.5px;color:var(--ink2);line-height:1.4;margin-top:6px}
+/* Tableau « qui décide » */
+table.who{border-collapse:collapse;width:100%}
+table.who th{font-size:15px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);text-align:left;padding:0 12px 10px;border-bottom:2px solid var(--line)}
+table.who td{font-size:19px;line-height:1.3;color:var(--ink2);padding:9px 12px;border-bottom:1px solid var(--line2);vertical-align:middle}
+table.who td:first-child{font-weight:800;color:var(--ink);width:150px}
+table.who td.none{color:var(--ink4)}
+table.who.roles td{font-size:18px;padding:12px 10px}
+table.who.roles td:first-child{width:130px}
+table.who.roles td:nth-child(2){width:240px}
+table.who.roles td:nth-child(3){width:225px}
+.type{white-space:nowrap}
+table.who.orch td{font-size:18px;padding:10px 12px}
+table.who.orch td:first-child{width:250px}
+table.who.orch td.val{font-weight:800;color:var(--em);white-space:nowrap}
+table.who.orch td:nth-child(2){color:var(--ink3)}
 
-/* Diapo 4-5 : fiches agents */
-.agent{display:flex;flex-direction:column;gap:10px;padding:16px 18px}
-.agent .top{display:flex;align-items:center;gap:11px}
-.agent .top h4{margin:0;font-size:15.5px}
-.agent .top .idx{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--ink4)}
-.agent .role{font-size:13px;line-height:1.45;color:var(--ink2)}
-.io{display:grid;grid-template-columns:62px 1fr;gap:5px 8px;font-size:12px;line-height:1.4;
-  border-top:1px dashed var(--line);padding-top:9px}
-.io dt{font-weight:700;color:var(--ink3);text-transform:uppercase;font-size:10.5px;letter-spacing:.08em;padding-top:1px}
-.io dd{color:var(--ink2)}
-.io dd code{font-size:11px}
 
-/* Diapo 9 : barres comparatives */
-.seg{display:inline-flex;background:var(--line2);border-radius:9px;padding:3px}
-.seg button{font:inherit;font-size:12px;font-weight:700;border:0;background:transparent;color:var(--ink3);
-  padding:6px 12px;border-radius:7px;cursor:pointer}
+/* Étapes numérotées (requêtes) */
+.step{display:flex;flex-direction:column;gap:14px}
+.step .n{width:46px;height:46px;border-radius:12px;background:var(--navy);color:#fff;font-weight:800;font-size:22px;display:flex;align-items:center;justify-content:center}
+.q{font-family:var(--mono);font-size:18px;line-height:1.5;color:var(--ink);background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:14px 18px}
+.q .op{color:var(--blue);font-weight:800}
+.q.bad{border-color:var(--amb-b);background:var(--amb-s)} .q.good{border-color:var(--em-b);background:var(--em-s)}
+
+/* Pipeline RAG */
+.flow{display:grid;grid-template-columns:repeat(7,1fr);gap:14px;position:relative}
+.node{position:relative;display:flex;flex-direction:column;gap:10px;background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:16px 14px;box-shadow:var(--shadow);min-height:236px}
+.node:not(:last-child)::after{content:"";position:absolute;right:-13px;top:40px;width:12px;height:12px;border-top:3px solid var(--blue);border-right:3px solid var(--blue);transform:rotate(45deg);z-index:2}
+.node .k{font-family:var(--mono);font-size:15px;color:var(--blue);font-weight:700}
+.node h4{font-size:21px;font-weight:800;color:var(--ink);line-height:1.15}
+.node p{font-size:17px;line-height:1.35;color:var(--ink2)}
+.node .tool{font-family:var(--sans);white-space:nowrap;font-size:16px;font-weight:600;align-self:flex-start}
+.node.llm{background:var(--amb-s);border-color:var(--amb-b)} .node.llm .k{color:var(--amb)}
+.node.ok{background:var(--em-s);border-color:var(--em-b)} .node.ok .k{color:var(--em)}
+
+/* Fiche d'amélioration (avant → après) */
+.imp{display:flex;flex-direction:column;gap:12px}
+.imp h3{font-size:23px;margin:0}
+.imp p{font-size:19px;line-height:1.38;color:var(--ink2)} .imp p b{color:var(--ink)}
+.imp .eff{margin-top:auto;border-top:1px dashed var(--line);padding-top:12px}
+.imp .eff .v{font-size:36px;font-weight:800;letter-spacing:-.02em;color:var(--em);line-height:1;white-space:nowrap}
+.imp .eff .l{font-size:17px;color:var(--ink3);margin-top:6px;line-height:1.3}
+
+/* Tuiles robustesse */
+.tile{display:flex;gap:16px;align-items:flex-start}
+.tile h3{font-size:22px;margin:0 0 6px}
+.tile p{font-size:19px;line-height:1.35;color:var(--ink2)}
+
+/* Barres comparatives */
+.seg{display:inline-flex;background:var(--line2);border-radius:10px;padding:4px}
+.seg button{font:inherit;font-size:16px;font-weight:700;border:0;background:transparent;color:var(--ink3);padding:7px 14px;border-radius:8px;cursor:pointer}
 .seg button.on{background:var(--bg);color:var(--navy2);box-shadow:0 1px 3px rgba(15,23,42,.12)}
-.bars{display:flex;flex-direction:column;gap:20px}
-.s6r .card{padding:10px 15px!important}.s6r .card h4{margin-bottom:4px}.s6r .card p{font-size:12.3px;line-height:1.42}.s6r .ico{width:28px;height:28px}
-.bar{display:grid;grid-template-columns:200px 1fr 92px;align-items:center;gap:12px}
-.bar .lab{font-size:12.5px;color:var(--ink2);line-height:1.3}
-.bar .lab small{display:block;color:var(--ink4);font-size:10.5px}
-.track{position:relative;height:30px;border-radius:7px;background:var(--line2);overflow:hidden}
-.track .b0,.track .b1{position:absolute;left:0;border-radius:7px;width:0;
-  transition:width 1.1s var(--ease)}
-.track .b1{top:0;height:100%;background:linear-gradient(90deg,var(--blue),#3B82F6)}
-.track .b0{top:10px;height:10px;background:var(--ink4);opacity:.55;z-index:2;border-radius:5px}
+.bars{display:flex;flex-direction:column;gap:22px}
+.bar{display:grid;grid-template-columns:230px 1fr 140px;align-items:center;gap:16px}
+.bar .lab{font-size:19px;font-weight:600;color:var(--ink);line-height:1.25}
+.track{position:relative;height:36px;border-radius:9px;background:var(--line2)}
+.track .b0,.track .b1{position:absolute;left:0;width:0;transition:width 1.1s var(--ease)}
+.track .b1{top:0;height:100%;border-radius:9px;background:linear-gradient(90deg,var(--blue),#3B82F6)}
+.bars.em .track .b1{background:linear-gradient(90deg,var(--em),#10B981)}
+.track .b0{top:12px;height:12px;border-radius:6px;background:var(--ink4);opacity:.6;z-index:2}
 .slide.active .track .b0{width:calc(var(--v0) * 100%);transition-delay:.35s}
 .slide.active .track .b1{width:calc(var(--v1) * 100%);transition-delay:.55s}
-.bar .val{font-family:var(--mono);font-size:12px;color:var(--ink2);text-align:right;white-space:nowrap}
-.bar .val b{color:var(--blue);font-size:13px}
-.legend{display:flex;gap:16px;font-size:11.5px;color:var(--ink3);align-items:center}
-.legend i{display:inline-block;width:14px;height:8px;border-radius:3px;margin-right:6px;vertical-align:middle}
-.kpi{padding:14px 16px}
-.kpi .k{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3)}
-.kpi .v{display:flex;align-items:baseline;gap:10px;margin-top:8px}
-.kpi .from{font-size:22px;font-weight:700;color:var(--ink4);text-decoration:line-through;text-decoration-thickness:2px}
-.kpi .arrow{color:var(--ink4)}
-.kpi .to{font-size:34px;font-weight:800;color:var(--navy);letter-spacing:-.03em}
+.bar .val{font-family:var(--mono);font-size:19px;color:var(--ink3);text-align:right;white-space:nowrap}
+.bar .val b{color:var(--blue);font-size:22px} .bars.em .bar .val b{color:var(--em)}
+.ci{position:absolute;top:50%;height:3px;background:var(--ink);z-index:3;opacity:0;transition:opacity .5s ease 1.4s}
+.ci::before,.ci::after{content:"";position:absolute;top:-7px;width:3px;height:17px;background:var(--ink)}
+.ci::before{left:0}.ci::after{right:0}
+.slide.active .ci{opacity:.75}
+.legend{display:flex;gap:22px;font-size:16px;color:var(--ink3);align-items:center}
+.legend i{display:inline-block;width:18px;height:10px;border-radius:3px;margin-right:8px;vertical-align:middle}
+.kpi .k{font-size:17px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink3)}
+.kpi .v{display:flex;align-items:baseline;gap:14px;margin-top:12px}
+.kpi .from{font-size:34px;font-weight:700;color:var(--ink4);text-decoration:line-through;text-decoration-thickness:3px}
+.kpi .arrow{font-size:26px;color:var(--ink4)}
+.kpi .to{font-size:60px;font-weight:800;color:var(--navy);letter-spacing:-.03em;line-height:1}
 .kpi .to.em{color:var(--em)}
-.kpi .s{font-size:11.5px;color:var(--ink3);margin-top:4px;line-height:1.35}
+.cm{display:flex;flex-direction:column;gap:10px;align-items:center}
+.cm-t{font-size:20px;font-weight:800;color:var(--ink)}
+.cm-g{display:grid;grid-template-columns:118px 118px;gap:8px}
+.cm-c{height:104px;border-radius:14px;display:flex;flex-direction:column;align-items:center;justify-content:center;border:1px solid var(--line)}
+.cm-c b{font-size:46px;font-weight:800;line-height:1}
+.cm-c span{font-size:16px;font-weight:800;letter-spacing:.08em;margin-top:6px}
+.cm-c.tp{background:var(--em-s);border-color:var(--em-b);color:var(--em)}
+.cm-c.tn{background:var(--blue-s);border-color:var(--blue-b);color:var(--navy2)}
+.cm-c.fp.zero{background:var(--bg2);border-color:var(--line);color:var(--ink4)}
+.cm-c.fn{background:var(--red-s);border-color:var(--red-b);color:var(--red)}
+.row{display:flex;align-items:center;gap:16px;padding:11px 0;border-bottom:1px solid var(--line2);font-size:21px;color:var(--ink2)}
+.row:last-child{border-bottom:0} .row b{color:var(--ink)}
+.letter{width:40px;height:40px;border-radius:10px;background:var(--navy);color:#fff;font-weight:800;font-size:20px;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.letter.amb{background:var(--amb-s);color:var(--amb);font-family:var(--mono)}
 
-/* Tableau générique */
-table{border-collapse:collapse;width:100%;font-size:12.5px}
-th{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);
-  text-align:left;padding:0 10px 8px;border-bottom:1px solid var(--line)}
-td{padding:8px 10px;border-bottom:1px solid var(--line2);color:var(--ink2);line-height:1.4;vertical-align:top}
-td b{color:var(--ink)}
-
-/* =========================================================
-   6. INTERFACE DE NAVIGATION
-   ========================================================= */
-#progress{position:fixed;left:0;top:0;height:3px;width:0;z-index:50;
-  background:linear-gradient(90deg,var(--blue),var(--em));transition:width .5s var(--ease)}
-#ui{position:fixed;right:18px;bottom:14px;z-index:50;display:flex;align-items:center;gap:6px;
-  transition:opacity .4s}
-#ui.idle{opacity:.12}
-#ui button{width:32px;height:32px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.9);
-  color:var(--ink2);cursor:pointer;display:flex;align-items:center;justify-content:center}
+/* ========== 7. NAVIGATION ========== */
+#progress{position:fixed;left:0;top:0;height:4px;width:0;z-index:50;background:linear-gradient(90deg,var(--blue),var(--em));transition:width .5s var(--ease)}
+#ui{position:fixed;right:18px;bottom:14px;z-index:50;display:flex;align-items:center;gap:6px;transition:opacity .4s}
+#ui.idle{opacity:.1}
+#ui button{width:34px;height:34px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.92);color:var(--ink2);cursor:pointer;display:flex;align-items:center;justify-content:center}
 #ui button:hover{border-color:var(--blue-b);color:var(--blue)}
 #ui button:disabled{opacity:.35;cursor:default}
-#count{font-family:var(--mono);font-size:12px;color:var(--ink3);min-width:52px;text-align:center}
-#help{position:fixed;left:18px;bottom:16px;z-index:50;font-size:11px;color:var(--ink4);transition:opacity .8s}
-@media print{#ui,#help,#progress{display:none}}
+#count{font-family:var(--mono);font-size:13px;color:var(--ink3);min-width:56px;text-align:center;white-space:pre}
+#help{position:fixed;left:18px;bottom:16px;z-index:50;font-size:12px;color:var(--ink4);transition:opacity .8s}
+#notesPanel{position:fixed;right:0;top:0;bottom:0;width:min(460px,92vw);z-index:60;background:#0B1220;color:#E2E8F0;padding:28px 30px;font-size:15px;line-height:1.55;overflow:auto;transform:translateX(105%);transition:transform .35s var(--ease)}
+#notesPanel.open{transform:none;box-shadow:-10px 0 40px rgba(0,0,0,.25)}
+#notesPanel h4{font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#93C5FD;margin-bottom:14px}
+#notesPanel ul{padding-left:18px;display:flex;flex-direction:column;gap:8px}
+#notesPanel code{font-family:var(--mono);font-size:13px;color:#A7F3D0}
+
+/* ========== MISE AU POINT (focus sur l'élément dont on parle) ========== */
+.fx{transition:filter .45s var(--ease),box-shadow .45s var(--ease),opacity .45s var(--ease)}
+.slide.focusing .fx{filter:opacity(.2) grayscale(.6)}
+.slide.focusing .fx.past{filter:opacity(.45) grayscale(.3)}
+.slide.focusing .fx.cur{filter:none}
+.slide.focusing .card.fx.cur,.slide.focusing .node.fx.cur{box-shadow:0 0 0 3px var(--blue),0 14px 34px rgba(37,99,235,.20)}
+.slide.focusing .callout.fx.cur{box-shadow:0 0 0 3px var(--blue)}
+/* lignes de tableau et groupes SVG : opacité directe (pas d'animation d'entrée sur eux) */
+.slide.focusing tr.fx,.slide.focusing g.fx{filter:none}
+tr.fx td,g.fx{transition:opacity .45s var(--ease),background .45s var(--ease)}
+.slide.focusing tr.fx td,.slide.focusing g.fx{opacity:.2}
+.slide.focusing tr.fx.past td,.slide.focusing g.fx.past{opacity:.45}
+.slide.focusing tr.fx.cur td,.slide.focusing g.fx.cur{opacity:1}
+.slide.focusing tr.fx.cur td{background:var(--blue-s)}
+/* discours dans le panneau de notes */
+#notesPanel .sp-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:6px}
+#notesPanel .who{font-weight:700;color:#FDE68A}
+#notesPanel .clock{font-family:var(--mono);font-size:14px;color:#A7F3D0}
+#notesPanel .clock.late{color:#FCA5A5}
+#notesPanel .speech{font-size:17px;line-height:1.6;color:#F8FAFC;margin:10px 0 22px}
+#notesPanel .speech .k{display:inline-block;font-family:var(--mono);font-size:12px;font-weight:700;color:#0B1220;background:#93C5FD;border-radius:5px;padding:0 6px;margin:0 3px;vertical-align:1px}
+#notesPanel h5{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:#64748B;margin:4px 0 10px}
+@media print{#ui,#help,#progress,#notesPanel{display:none}}
 </style>
 </head>
 <body>
 
-<!-- =========================================================
-     BIBLIOTHÈQUE D'ICÔNES SVG (référencées par <use href="#i-…">)
-     ========================================================= -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
     <symbol id="i-compass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></symbol>
@@ -217,11 +256,9 @@ td b{color:var(--ink)}
     <symbol id="i-quote" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 18v-5a6 6 0 0 1 6-6M14 18v-5a6 6 0 0 1 6-6"/><path d="M4 13h5v5H4zM14 13h5v5h-5z"/></symbol>
     <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
-    <symbol id="i-doc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 2.5 20h19z"/><path d="M12 10v4M12 17v.5"/></symbol>
     <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></symbol>
-    <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="i-zap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/></symbol>
     <symbol id="i-db" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
@@ -230,658 +267,459 @@ td b{color:var(--ink)}
     <symbol id="i-flask" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M9 3h6M10 3v6L4.5 19a1.3 1.3 0 0 0 1.2 2h12.6a1.3 1.3 0 0 0 1.2-2L14 9V3"/><path d="M7 15h10"/></symbol>
     <symbol id="i-branch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-11.5 7.5"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
-    <symbol id="i-cap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m2 9 10-5 10 5-10 5z"/><path d="M6 11v5c3 2.5 9 2.5 12 0v-5"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v6h8V3M8 21v-7h8v7"/></symbol>
+    <symbol id="i-par" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="1.6" fill="currentColor"/><circle cx="14" cy="12" r="1.6" fill="currentColor"/><circle cx="10" cy="18" r="1.6" fill="currentColor"/></symbol>
     <symbol id="i-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></symbol>
     <symbol id="i-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></symbol>
     <symbol id="i-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
-    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#2563EB"/></marker>
-    <marker id="ar-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#94A3B8"/></marker>
-    <marker id="ar-e" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#059669"/></marker>
-    <marker id="ar-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#B45309"/></marker>
+    <symbol id="i-note" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3"/></symbol>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#2563EB"/></marker>
+    <marker id="ar-e" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#059669"/></marker>
+    <marker id="ar-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#B45309"/></marker>
+    <marker id="ar-n" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#0B1F4B"/></marker>
   </defs>
 </svg>
 
 <div id="progress"></div>
-
 <main id="stage">
 
-<!-- =========================================================
-     DIAPO 1 — TITRE
-     ========================================================= -->
-<section class="slide cover" data-title="Titre">
+<!-- ===================== 1. TITRE ===================== -->
+<section class="slide cover">
   <div class="left">
-    <div class="brand rv"><span class="dot"></span>&nbsp;&nbsp;&nbsp;Projet Agentic AI · Systèmes multi-agents</div>
+    <div class="brand rv"><span class="dot"></span>Projet d'IA agentique</div>
     <h1 class="rv" style="--d:1">SLR<span>Research</span>AI</h1>
-    <p class="sub rv" style="--d:2">Une revue systématique de littérature, de la question de recherche à la <b style="color:var(--navy)">preuve citée mot pour mot</b> — automatisée, traçable, mesurée.</p>
+    <p class="sub rv" style="--d:2">De la question de recherche à la <b style="color:var(--navy)">preuve citée mot pour mot</b>.</p>
     <div class="rule rv" style="--d:3"></div>
     <div class="meta rv" style="--d:4">
-      <div><svg class="i"><use href="#i-target"/></svg>Cas d'étude : <b>Impact de l'IA générative sur la maintenance prédictive industrielle</b></div>
-      <div><svg class="i"><use href="#i-cap"/></svg>Chaîne cumulative TD01 → TD08, étendue en plateforme</div>
+      <div><svg class="i"><use href="#i-target"/></svg>IA générative &amp; maintenance prédictive industrielle</div>
+      <div><svg class="i"><use href="#i-user"/></svg><b>Emna Kaaniche</b>&nbsp;&amp;&nbsp;<b>Molka Dammak</b></div>
       <div><svg class="i"><use href="#i-calendar"/></svg>Novembre 2026</div>
-    </div>
-    <div class="chips rv" style="--d:5">
-      <span class="chip"><svg class="i"><use href="#i-check"/></svg>7 agents spécialisés</span>
-      <span class="chip"><svg class="i"><use href="#i-check"/></svg>374 tests automatisés, sans LLM ni réseau</span>
-      <span class="chip"><svg class="i"><use href="#i-check"/></svg>Chaque preuve vérifiée dans sa source</span>
     </div>
   </div>
   <div class="right">
-    <div class="orbit">
-      <div class="ag rv" style="--d:2"><span class="n">01</span><span class="ico"><svg><use href="#i-compass"/></svg></span><div>Cadrage<small>questions + plan de requêtes</small></div></div>
-      <div class="ag rv" style="--d:3"><span class="n">02</span><span class="ico"><svg><use href="#i-search"/></svg></span><div>Recherche<small>OpenAlex · Crossref · Semantic Scholar</small></div></div>
-      <div class="ag rv" style="--d:4"><span class="n">03</span><span class="ico"><svg><use href="#i-filter"/></svg></span><div>Sélection<small>règles · LLM · arbitre humain</small></div></div>
-      <div class="ag rv" style="--d:5"><span class="n">04</span><span class="ico"><svg><use href="#i-file"/></svg></span><div>Documents<small>textes intégraux en accès libre</small></div></div>
-      <div class="ag rv" style="--d:6"><span class="n">05</span><span class="ico em"><svg><use href="#i-quote"/></svg></span><div>Preuves<small>RAG agentique, citations vérifiées</small></div></div>
-      <div class="ag rv" style="--d:7"><span class="n">06</span><span class="ico"><svg><use href="#i-layers"/></svg></span><div>Synthèse<small>plan → exécution → replanification</small></div></div>
-      <div class="ag rv" style="--d:8"><span class="n">07</span><span class="ico em"><svg><use href="#i-shield"/></svg></span><div>Qualité<small>contrôle de chaque affirmation</small></div></div>
+    <div class="agents">
+      <div class="rv" style="--d:2"><span>01</span>Cadrage</div>
+      <div class="rv" style="--d:3"><span>02</span>Recherche</div>
+      <div class="rv" style="--d:4"><span>03</span>Sélection</div>
+      <div class="rv" style="--d:5"><span>04</span>Documents</div>
+      <div class="rv" style="--d:6;border-color:var(--em-b);background:var(--em-s)"><span style="color:var(--em)">05</span>Preuves</div>
+      <div class="rv" style="--d:7"><span>06</span>Synthèse</div>
+      <div class="rv" style="--d:8;background:var(--navy);color:#fff;border-color:var(--navy)"><span style="color:#93C5FD">07</span>Qualité</div>
     </div>
   </div>
+  <aside class="notes"><ul>
+    <li>Plateforme multi-agents qui automatise une revue systématique de littérature (SLR).</li>
+    <li>Point de départ : chaîne cumulative des TD01 → TD08, étendue en plateforme (interface Streamlit, CLI).</li>
+    <li>394 tests automatisés, sans LLM ni réseau (chiffre du dernier commit).</li>
+  </ul></aside>
 </section>
 
-<!-- =========================================================
-     DIAPO 2 — PROBLÉMATIQUE & OBJECTIFS
-     ========================================================= -->
-<section class="slide" data-title="Problématique">
-  <div class="head rv"><span class="no">02</span><div>
-    <div class="kicker">Problématique &amp; objectifs</div>
-    <h2>Une SLR est longue à mener — et un LLM <em>seul</em> y invente facilement des sources.</h2>
-  </div></div>
+
+<!-- ===================== 2. PROBLÉMATIQUE ===================== -->
+<section class="slide">
+  <div class="head rv"><div class="kicker">Problématique</div>
+    <h2>Une SLR est longue à faire.<br>Un LLM seul <em>invente</em> des sources.</h2></div>
   <div class="body">
-    <div style="display:grid;grid-template-columns:1.05fr 1fr;gap:22px;flex:1;min-height:0">
-      <!-- Colonne gauche : enjeux -->
-      <div style="display:flex;flex-direction:column;gap:14px">
-        <div class="card rv" style="--d:1">
-          <h4><span class="ico amb"><svg><use href="#i-clock"/></svg></span>Le besoin initial</h4>
-          <p>Formuler des questions, interroger plusieurs bases, trier des dizaines de résumés, lire les textes intégraux, extraire et croiser les résultats : un travail <b>répétitif, long et difficile à tracer</b> quand il est fait à la main.</p>
-        </div>
-        <div class="card rv" style="--d:2">
-          <h4><span class="ico amb"><svg><use href="#i-alert"/></svg></span>Le risque propre aux LLM</h4>
-          <p>Un modèle de langage produit un texte fluide, mais <b>une similarité sémantique n'est pas une preuve</b> et une citation générée n'est pas une référence vérifiée. Sans garde-fous, la synthèse n'est pas scientifiquement fiable.</p>
-        </div>
-        <div class="card soft rv" style="--d:3">
-          <div class="kicker" style="color:var(--amb);margin-bottom:10px">Point de départ mesuré — run live du 25/11/2026</div>
-          <div class="g4" style="gap:10px">
-            <div><div class="bigstat amb">4</div><div class="statlbl">preuves vérifiées, <b>toutes</b> tirées de résumés</div></div>
-            <div><div class="bigstat amb">0<small>/2</small></div><div class="statlbl">textes intégraux ayant fourni une preuve</div></div>
-            <div><div class="bigstat amb">78<small>%</small></div><div class="statlbl">d'abstentions sur les couples (RQ, étude)</div></div>
-            <div><div class="bigstat amb">0,27</div><div class="statlbl">kappa règles / LLM au screening (20 articles)</div></div>
-          </div>
-        </div>
-      </div>
-      <!-- Colonne droite : objectifs -->
-      <div class="card rv" style="--d:2;display:flex;flex-direction:column;gap:14px">
-        <h4><span class="ico"><svg><use href="#i-target"/></svg></span>Objectifs du système</h4>
-        <table>
-          <tbody>
-            <tr><td style="width:150px"><b>Automatiser</b></td><td>Les étapes de la SLR, du sujet au rapport : questions, requêtes, recherche, sélection, textes intégraux, preuves, synthèse, contrôle qualité.</td></tr>
-            <tr><td><b>Ancrer</b></td><td>Chaque affirmation sur une <b>citation exacte</b> retrouvée dans la source (page, section) ; l'abstention vaut mieux qu'un passage hors sujet.</td></tr>
-            <tr><td><b>Tracer</b></td><td>Un artefact JSON par étape, un journal par agent, un diagramme PRISMA 2020 construit avec les nombres réellement produits.</td></tr>
-            <tr><td><b>Économiser</b></td><td>Le quota Groq : cache disque, budget d'appels global, traitements déterministes avant tout appel LLM.</td></tr>
-            <tr><td><b>Mesurer</b></td><td>Chaque changement sur un banc fixe et reproductible, avant de l'adopter.</td></tr>
-          </tbody>
-        </table>
-        <div class="callout em" style="margin-top:auto">
-          <b>Deux invariants :</b> aucune preuve sans vérification mot pour mot dans sa source · un cas incertain va à l'humain et <b>n'entre pas</b> dans la synthèse tant qu'il n'est pas tranché.
-        </div>
-      </div>
+    <div class="kicker rv" style="--d:1;color:var(--amb)">Notre système avant amélioration — premier essai réel (25/11)</div>
+    <div class="g3 rv" style="--d:2">
+      <div class="card fx" data-f="1"><div class="big amb">4</div><p class="t" style="margin-top:12px">preuves seulement, <b>toutes tirées de résumés</b></p></div>
+      <div class="card fx" data-f="2"><div class="big amb">0<small> / 2</small></div><p class="t" style="margin-top:12px">textes intégraux <b>exploités</b></p></div>
+      <div class="card fx" data-f="3"><div class="big amb">78<small> %</small></div><p class="t" style="margin-top:12px">d'<b>abstentions</b> du modèle</p></div>
     </div>
+    <div class="callout em rv fx" data-f="4" style="--d:3;margin-top:28px"><b>Objectif :</b> automatiser la SLR, et ancrer chaque affirmation sur une <b>citation vérifiée</b>.</div>
   </div>
-  <div class="foot"><div>Sources : <b>docs/AMELIORATION_RAG.md</b>, <b>runs/20261125-134636-live</b></div></div>
+  <aside class="notes"><ul>
+    <li>Run live du 25/11/2026 : 20 articles, 6 inclus, 2 textes intégraux. Kappa règles / LLM : 0,27 ; 14 cas en attente d'arbitrage humain.</li>
+    <li>Invariants : aucune preuve sans vérification mot pour mot ; un cas incertain va à l'humain et n'entre pas dans la synthèse.</li>
+  </ul></aside>
 </section>
 
-<!-- =========================================================
-     DIAPO 3 — ARCHITECTURE GLOBALE
-     ========================================================= -->
-<section class="slide" data-title="Architecture">
-  <div class="head rv"><span class="no">03</span><div>
-    <div class="kicker">Architecture globale</div>
-    <h2>Sept agents en chaîne, deux boucles de retour, une couche commune.</h2>
-  </div></div>
-  <div class="body" style="justify-content:center">
-    <svg class="rv" style="--d:1;width:100%;height:auto" viewBox="0 0 1160 372" font-family="Inter,Segoe UI,system-ui,sans-serif">
-      <!-- Boucle de rétroaction vers la recherche (Preuves/Sélection → Recherche) -->
-      <path d="M750 118 C750 22, 240 22, 240 118" fill="none" stroke="#2563EB" stroke-width="1.6" stroke-dasharray="6 5" marker-end="url(#ar)"/>
-      <rect x="400" y="12" width="200" height="24" rx="12" fill="#EFF4FF" stroke="#C7D7FE"/>
-      <text x="500" y="28" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1E3A8A">Rétroaction vers la recherche · ≤ 2 tours</text>
-      <!-- Boucle de réparation qualité -->
-      <path d="M1090 118 C1090 62, 920 62, 920 118" fill="none" stroke="#059669" stroke-width="1.6" stroke-dasharray="6 5" marker-end="url(#ar-e)"/>
-      <path d="M1075 118 C1060 50, 765 50, 760 118" fill="none" stroke="#059669" stroke-width="1.6" stroke-dasharray="6 5" marker-end="url(#ar-e)"/>
-      <rect x="870" y="38" width="160" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0"/>
-      <text x="950" y="53" text-anchor="middle" font-size="11" font-weight="700" fill="#047857">Réparation ciblée</text>
 
-      <!-- 7 agents : x = i*170 -->
-      <g font-size="14" font-weight="700" fill="#0F172A">
-        <g>
-          <rect x="0" y="120" width="140" height="112" rx="13" fill="#FFFFFF" stroke="#E2E8F0"/>
-          <text x="16" y="146" font-size="10.5" font-family="Consolas,monospace" fill="#2563EB">01</text>
-          <text x="16" y="168">Cadrage</text>
-          <text x="16" y="188" font-size="11" font-weight="500" fill="#64748B">RQ + plan de</text>
-          <text x="16" y="203" font-size="11" font-weight="500" fill="#64748B">requêtes par RQ</text>
-          <text x="16" y="220" font-size="10" font-family="Consolas,monospace" font-weight="500" fill="#94A3B8">search_plan.json</text>
-        </g>
-        <g>
-          <rect x="170" y="120" width="140" height="112" rx="13" fill="#FFFFFF" stroke="#E2E8F0"/>
-          <text x="186" y="146" font-size="10.5" font-family="Consolas,monospace" fill="#2563EB">02</text>
-          <text x="186" y="168">Recherche</text>
-          <text x="186" y="188" font-size="11" font-weight="500" fill="#64748B">ReAct contrôlé,</text>
-          <text x="186" y="203" font-size="11" font-weight="500" fill="#64748B">3 bases ouvertes</text>
-          <text x="186" y="220" font-size="10" font-family="Consolas,monospace" font-weight="500" fill="#94A3B8">search_results</text>
-        </g>
-        <g>
-          <rect x="340" y="120" width="140" height="112" rx="13" fill="#FFFFFF" stroke="#E2E8F0"/>
-          <text x="356" y="146" font-size="10.5" font-family="Consolas,monospace" fill="#2563EB">03</text>
-          <text x="356" y="168">Sélection</text>
-          <text x="356" y="188" font-size="11" font-weight="500" fill="#64748B">règles + LLM</text>
-          <text x="356" y="203" font-size="11" font-weight="500" fill="#64748B">+ arbitre humain</text>
-          <text x="356" y="220" font-size="10" font-family="Consolas,monospace" font-weight="500" fill="#94A3B8">screening_decisions</text>
-        </g>
-        <g>
-          <rect x="510" y="120" width="140" height="112" rx="13" fill="#FFFFFF" stroke="#E2E8F0"/>
-          <text x="526" y="146" font-size="10.5" font-family="Consolas,monospace" fill="#2563EB">04</text>
-          <text x="526" y="168">Documents</text>
-          <text x="526" y="188" font-size="11" font-weight="500" fill="#64748B">PDF open access,</text>
-          <text x="526" y="203" font-size="11" font-weight="500" fill="#64748B">repli sur résumé</text>
-          <text x="526" y="220" font-size="10" font-family="Consolas,monospace" font-weight="500" fill="#94A3B8">extracted_pages</text>
-        </g>
-        <g>
-          <rect x="680" y="120" width="140" height="112" rx="13" fill="#ECFDF5" stroke="#059669" stroke-width="1.6"/>
-          <text x="696" y="146" font-size="10.5" font-family="Consolas,monospace" fill="#059669">05</text>
-          <text x="696" y="168">Preuves</text>
-          <text x="696" y="188" font-size="11" font-weight="500" fill="#047857">RAG agentique par</text>
-          <text x="696" y="203" font-size="11" font-weight="500" fill="#047857">couple (RQ, étude)</text>
-          <text x="696" y="220" font-size="10" font-family="Consolas,monospace" font-weight="500" fill="#6EA88F">slr_evidence.json</text>
-        </g>
-        <g>
-          <rect x="850" y="120" width="140" height="112" rx="13" fill="#FFFFFF" stroke="#E2E8F0"/>
-          <text x="866" y="146" font-size="10.5" font-family="Consolas,monospace" fill="#2563EB">06</text>
-          <text x="866" y="168">Synthèse</text>
-          <text x="866" y="188" font-size="11" font-weight="500" fill="#64748B">plan, validation,</text>
-          <text x="866" y="203" font-size="11" font-weight="500" fill="#64748B">replanification</text>
-          <text x="866" y="220" font-size="10" font-family="Consolas,monospace" font-weight="500" fill="#94A3B8">synthesis_note</text>
-        </g>
-        <g>
-          <rect x="1020" y="120" width="140" height="112" rx="13" fill="#0B1F4B"/>
-          <text x="1036" y="146" font-size="10.5" font-family="Consolas,monospace" fill="#93C5FD">07</text>
-          <text x="1036" y="168" fill="#FFFFFF">Qualité</text>
-          <text x="1036" y="188" font-size="11" font-weight="500" fill="#C7D7FE">ACCEPT · REVISE</text>
-          <text x="1036" y="203" font-size="11" font-weight="500" fill="#C7D7FE">· ESCALATE</text>
-          <text x="1036" y="220" font-size="10" font-family="Consolas,monospace" font-weight="500" fill="#93C5FD">quality_check</text>
-        </g>
+<!-- ===================== 4. ARCHITECTURE ===================== -->
+<section class="slide">
+  <div class="head rv"><div class="kicker">Architecture</div>
+    <h2>Sept agents en chaîne, deux boucles de retour.</h2></div>
+  <div class="body">
+    <svg class="rv" style="--d:1;width:100%;height:auto" viewBox="0 0 1136 330" font-family="Inter,Segoe UI,system-ui,sans-serif">
+      <g class="fx" data-f="2"><path d="M730 112 C730 20, 239 20, 239 112" fill="none" stroke="#2563EB" stroke-width="2.4" stroke-dasharray="8 6" marker-end="url(#ar)"/>
+      <text x="484" y="38" text-anchor="middle" font-size="19" font-weight="700" fill="#1E3A8A">Pas assez de preuves → nouvelle recherche</text>
+      </g><g class="fx" data-f="3"><path d="M1059 112 C1059 62, 740 62, 740 112" fill="none" stroke="#059669" stroke-width="2.4" stroke-dasharray="8 6" marker-end="url(#ar-e)"/>
+      <text x="900" y="58" text-anchor="middle" font-size="19" font-weight="700" fill="#047857">Réparation qualité</text>
+      </g><g class="fx" data-f="1"><g font-size="21" font-weight="800" text-anchor="middle">
+        <rect x="0"   y="114" width="150" height="96" rx="16" fill="#fff" stroke="#CBD5E1" stroke-width="1.5"/><text x="75"  y="170" fill="#0F172A">Cadrage</text>
+        <rect x="164" y="114" width="150" height="96" rx="16" fill="#fff" stroke="#CBD5E1" stroke-width="1.5"/><text x="239" y="170" fill="#0F172A">Recherche</text>
+        <rect x="328" y="114" width="150" height="96" rx="16" fill="#fff" stroke="#CBD5E1" stroke-width="1.5"/><text x="403" y="170" fill="#0F172A">Sélection</text>
+        <rect x="492" y="114" width="150" height="96" rx="16" fill="#fff" stroke="#CBD5E1" stroke-width="1.5"/><text x="567" y="170" fill="#0F172A">Documents</text>
+        <rect x="656" y="114" width="150" height="96" rx="16" fill="#ECFDF5" stroke="#059669" stroke-width="2.4"/><text x="731" y="170" fill="#047857">Preuves</text>
+        <rect x="820" y="114" width="150" height="96" rx="16" fill="#fff" stroke="#CBD5E1" stroke-width="1.5"/><text x="895" y="170" fill="#0F172A">Synthèse</text>
+        <rect x="984" y="114" width="150" height="96" rx="16" fill="#0B1F4B"/><text x="1059" y="170" fill="#fff">Qualité</text>
       </g>
-      <!-- Flèches entre agents -->
-      <g stroke="#2563EB" stroke-width="1.8" marker-end="url(#ar)">
-        <line x1="142" y1="176" x2="166" y2="176"/><line x1="312" y1="176" x2="336" y2="176"/>
-        <line x1="482" y1="176" x2="506" y2="176"/><line x1="652" y1="176" x2="676" y2="176"/>
-        <line x1="822" y1="176" x2="846" y2="176"/><line x1="992" y1="176" x2="1016" y2="176"/>
+      <g stroke="#2563EB" stroke-width="2.4" marker-end="url(#ar)">
+        <line x1="151" y1="162" x2="160" y2="162"/><line x1="315" y1="162" x2="324" y2="162"/><line x1="479" y1="162" x2="488" y2="162"/>
+        <line x1="643" y1="162" x2="652" y2="162"/><line x1="807" y1="162" x2="816" y2="162"/><line x1="971" y1="162" x2="980" y2="162"/>
       </g>
-      <!-- Entrée / sortie -->
-      <line x1="70" y1="292" x2="70" y2="238" stroke="#2563EB" stroke-width="1.8" marker-end="url(#ar)"/>
-      <rect x="0" y="294" width="250" height="60" rx="12" fill="#EFF4FF" stroke="#C7D7FE"/>
-      <text x="18" y="319" font-size="13.5" font-weight="700" fill="#1E3A8A">Entrée : un sujet</text>
-      <text x="18" y="339" font-size="11.5" fill="#334155">FR ou EN · nombre de RQ libre</text>
-      <line x1="1090" y1="236" x2="1090" y2="290" stroke="#0B1F4B" stroke-width="1.8" marker-end="url(#ar)"/>
-      <rect x="880" y="294" width="280" height="60" rx="12" fill="#0B1F4B"/>
-      <text x="898" y="319" font-size="13.5" font-weight="700" fill="#FFFFFF">Sorties : rapport SLR (.md)</text>
-      <text x="898" y="339" font-size="11.5" fill="#C7D7FE">BibTeX · RIS · CSV · PRISMA 2020 (SVG)</text>
-      <!-- Couche commune -->
-      <rect x="272" y="294" width="586" height="60" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-dasharray="4 4"/>
-      <text x="290" y="317" font-size="10.5" font-weight="700" letter-spacing="1.4" fill="#64748B">COUCHE COMMUNE  slrresearch/core</text>
-      <text x="290" y="339" font-size="12" fill="#334155">Groq gpt-oss · repli JSON · retry · cache · budget · embeddings + reranker locaux</text>
+      <line x1="75" y1="272" x2="75" y2="216" stroke="#2563EB" stroke-width="2.4" marker-end="url(#ar)"/>
+      <rect x="0" y="274" width="270" height="54" rx="14" fill="#EFF4FF" stroke="#C7D7FE"/>
+      <text x="22" y="309" font-size="21" font-weight="700" fill="#1E3A8A">Entrée : un sujet</text>
+      <line x1="1059" y1="212" x2="1059" y2="268" stroke="#0B1F4B" stroke-width="2.4" marker-end="url(#ar-n)"/>
+      <rect x="800" y="274" width="336" height="54" rx="14" fill="#0B1F4B"/>
+      <text x="822" y="309" font-size="21" font-weight="700" fill="#fff">Sortie : rapport + PRISMA</text>
+      <text x="535" y="309" text-anchor="middle" font-size="19" fill="#64748B">LLM Groq · cache · budget · modèles locaux</text></g>
     </svg>
-    <div class="g3 rv" style="--d:3;margin-top:16px">
-      <div class="callout"><b>Règle de dépendance :</b> un paquet métier n'importe jamais un autre paquet métier ; seul <code>pipeline/</code> les connaît et écrit les adaptateurs de handoff.</div>
-      <div class="callout"><b>Injection :</b> tout ce qui touche l'extérieur (LLM, API, PDF, juge, arbitre) passe par <code>SLRComponents</code> — variante <i>live</i> ou <i>offline</i> déterministe.</div>
-      <div class="callout em"><b>Traçabilité :</b> chaque run écrit dans <code>runs/&lt;horodatage&gt;-live/</code> ses artefacts, <code>events.jsonl</code> et un <code>checkpoint.json</code> ; rien n'est écrasé.</div>
-    </div>
   </div>
-  <div class="foot"><div>Interface Streamlit : suivi en direct de l'agent actif, puis résultats téléchargeables</div></div>
+  <aside class="notes"><ul>
+    <li>Rétroaction : moins de 3 études incluses ou une RQ sans preuve → requête <code>broad</code>/<code>core</code> non exécutée, au plus 2 tours.</li>
+    <li>Réparation : quality → writing → quality, ou quality → rag → writing → quality.</li>
+    <li>Règle : un paquet métier n'importe jamais un autre ; seul <code>pipeline/</code> fait les handoffs. Tout ce qui touche l'extérieur est injecté par <code>SLRComponents</code>.</li>
+  </ul></aside>
 </section>
 
-<!-- =========================================================
-     DIAPO 4 — DÉCOUPAGE FONCTIONNEL (1)
-     ========================================================= -->
-<section class="slide" data-title="Agents 1–4">
-  <div class="head rv"><span class="no">04</span><div>
-    <div class="kicker">Découpage fonctionnel · partie 1</div>
-    <h2>De la question au corpus : cadrer, chercher, sélectionner, lire.</h2>
-  </div></div>
+
+<!-- ===================== RÔLES 1/2 ===================== -->
+<section class="slide">
+  <div class="head rv"><div class="kicker">Rôle de chaque partie · 1/2 — construire le corpus</div>
+    <h2>Qui fait quoi : le <em>LLM</em> ou le <em>code</em> ?</h2></div>
   <div class="body">
-    <div class="g4" style="flex:1;align-items:stretch">
-      <div class="card agent rv" style="--d:1">
-        <div class="top"><span class="ico"><svg><use href="#i-compass"/></svg></span><h4>Cadrage</h4><span class="idx">01</span></div>
-        <p class="role">Génère les RQ (few-shot, contrôle regex/Pydantic, 1 réparation), puis <b>décompose chaque RQ en concepts</b> (synonymes, sigles, rôle essentiel / complémentaire / contextuel) en <b>un seul appel</b> LLM en mode JSON.</p>
-        <p class="role">Les requêtes sont ensuite <b>construites en Python, sans LLM</b> : <code>core</code>, <code>broad</code>, <code>technical</code>, <code>methodological</code>, <code>application</code>, <code>focused</code>, FR — puis validées (syntaxe booléenne, concepts essentiels, redondance).</p>
-        <dl class="io" style="margin-top:auto">
-          <dt>Entrée</dt><dd>Sujet</dd>
-          <dt>Sortie</dt><dd>RQ + <code>search_plan.json</code></dd>
-          <dt>Repli</dt><dd>ancienne méthode à deux listes si le plan échoue</dd>
-        </dl>
-      </div>
-      <div class="card agent rv" style="--d:2">
-        <div class="top"><span class="ico"><svg><use href="#i-search"/></svg></span><h4>Recherche</h4><span class="idx">02</span></div>
-        <p class="role">Agent <b>ReAct contrôlé</b> : le LLM propose une action structurée parmi des outils autorisés, il <b>n'exécute jamais</b> un outil lui-même ; arrêt sur objectif atteint ou 5 étapes.</p>
-        <p class="role">Exécute la requête principale sur <b>OpenAlex, Crossref, Semantic Scholar</b>, puis une requête <code>focused</code> par RQ sur OpenAlex — cible ≈ 30 résultats bruts pour limiter le coût du screening LLM.</p>
-        <dl class="io" style="margin-top:auto">
-          <dt>Entrée</dt><dd>Plan de requêtes</dd>
-          <dt>Sortie</dt><dd><code>search_results.json</code>, dédoublonné</dd>
-          <dt>Trace</dt><dd>erreurs d'API conservées (ex. HTTP 429)</dd>
-        </dl>
-      </div>
-      <div class="card agent rv" style="--d:3">
-        <div class="top"><span class="ico"><svg><use href="#i-filter"/></svg></span><h4>Sélection</h4><span class="idx">03</span></div>
-        <p class="role">Trois avis sur titre et résumé : <b>A</b> un filtre à règles alimenté par les termes du plan, <b>B</b> une analyse LLM (4 appels en parallèle), <b>C</b> leur comparaison — accord et <b>kappa de Cohen</b>.</p>
-        <p class="role">Un désaccord part à l'<b>arbitre humain</b> ; sans arbitrage, l'étude reste <i>en attente</i> et n'entre pas dans la synthèse.</p>
-        <dl class="io" style="margin-top:auto">
-          <dt>Entrée</dt><dd>Notices bibliographiques</dd>
-          <dt>Sortie</dt><dd><code>screening_decisions.json</code></dd>
-          <dt>File</dt><dd><code>human_review_queue.json</code></dd>
-        </dl>
-      </div>
-      <div class="card agent rv" style="--d:4">
-        <div class="top"><span class="ico"><svg><use href="#i-file"/></svg></span><h4>Documents</h4><span class="idx">04</span></div>
-        <p class="role">Télécharge les <b>textes intégraux en accès libre</b> et extrait le texte page par page (pypdf, nettoyage).</p>
-        <p class="role">Statuts explicites <code>downloaded</code> / <code>manual_required</code> / <code>unavailable</code>. Si l'éditeur bloque, repli sur le <b>résumé (≥ 40 mots)</b> ; ces preuves sont marquées « résumé » dans le rapport.</p>
-        <dl class="io" style="margin-top:auto">
-          <dt>Entrée</dt><dd>Études incluses</dd>
-          <dt>Sortie</dt><dd><code>document_manifest.json</code>, <code>extracted_pages.json</code></dd>
-        </dl>
-      </div>
-    </div>
+    <table class="who roles rv" style="--d:1">
+      <thead><tr><th>Partie</th><th>Ce qu'elle fait</th><th>Type</th><th>Le LLM…</th><th>Le code…</th></tr></thead>
+      <tbody>
+        <tr class="fx" data-f="1"><td>Cadrage</td><td>questions de recherche → plan de requêtes</td><td><span class="type wf">Workflow</span></td><td>décompose chaque question en concepts (1 appel)</td><td>construit et valide les requêtes booléennes</td></tr>
+        <tr class="fx" data-f="2"><td>Recherche</td><td>interroge 3 bases ouvertes, ≈ 30 articles</td><td><span class="type ag">Agent ReAct</span></td><td class="none">— actions scriptées en réel</td><td>chaque base une fois, erreurs d'API gardées</td></tr>
+        <tr class="fx" data-f="3"><td>Sélection</td><td>inclure ou exclure, sur titre et résumé</td><td><span class="type llm">Appel LLM</span></td><td>classe chaque article (4 en parallèle)</td><td>filtre à règles, kappa ; désaccord → humain</td></tr>
+        <tr class="fx" data-f="4"><td>Documents</td><td>récupère les textes intégraux</td><td><span class="type code">Code</span></td><td class="none">—</td><td>PDF en accès libre, sinon le résumé</td></tr>
+      </tbody>
+    </table>
   </div>
-  <div class="foot"><div>Handoff TD02 → TD03 : clés <code>scholar/ieee/acm</code> converties en <code>openalex/crossref/semantic_scholar</code> (<b>ENGINE_MAP</b>)</div></div>
+  <aside class="notes"><ul>
+    <li>Critère de type : qui décide de l'étape suivante ? Le code (workflow) ou le LLM (agent). Un appel LLM rend une sortie, sans décider de la suite.</li>
+    <li>Cadrage : RQ en few-shot + Pydantic (1 réparation) ; décomposition en mode JSON (Groq gpt-oss) ; 6 types de requêtes ; validation syntaxe / concepts essentiels / redondance (Jaccard &gt; 0,85).</li>
+    <li>Recherche : contrat ReAct du TD03 (le LLM propose une action parmi des outils autorisés, n'exécute jamais, 5 étapes max). En réel, <code>sequential_policy</code> : le LLM bouclait 9 fois sur OpenAlex.</li>
+    <li>Sélection : A règles (termes du plan), B LLM en sortie structurée, C comparaison + kappa ; sans arbitrage, l'étude reste en attente et n'entre pas dans la synthèse.</li>
+    <li>Documents : pypdf ; statuts <code>downloaded</code> / <code>manual_required</code> / <code>unavailable</code> ; résumé ≥ 40 mots, preuves marquées « résumé ».</li>
+  </ul></aside>
 </section>
 
-<!-- =========================================================
-     DIAPO 5 — DÉCOUPAGE FONCTIONNEL (2)
-     ========================================================= -->
-<section class="slide" data-title="Agents 5–7">
-  <div class="head rv"><span class="no">05</span><div>
-    <div class="kicker">Découpage fonctionnel · partie 2</div>
-    <h2>Du texte à la synthèse : extraire, rédiger, <em>contrôler</em>.</h2>
-  </div></div>
+<!-- ===================== RÔLES 2/2 ===================== -->
+<section class="slide">
+  <div class="head rv"><div class="kicker">Rôle de chaque partie · 2/2 — analyser</div>
+    <h2>Le LLM <em>produit</em>, le code <em>oriente</em>.</h2></div>
   <div class="body">
-    <div style="display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:14px;flex:1;align-items:stretch">
-      <div class="card agent rv" style="--d:1;border-color:var(--em-b)">
-        <div class="top"><span class="ico em"><svg><use href="#i-quote"/></svg></span><h4>Preuves — RAG agentique</h4><span class="idx">05</span></div>
-        <p class="role">Pour chaque couple <b>(RQ, étude)</b> : recherche des passages, proposition de 0 à 2 phrases par le LLM en <b>un appel</b>, puis <b>vérification mot pour mot</b> dans la source. Sinon : abstention.</p>
-        <ul class="pts em">
-          <li>Chunks = fenêtres de <b>phrases entières</b> (2 000 car.) avec section détectée</li>
-          <li>Recherche <b>hybride BM25 + dense</b> (RRF), poids de section 0,25, diversité MMR λ = 0,7, reranking des 5 premiers</li>
-          <li>Multi-requête : RQ + termes anglais du plan + facettes</li>
-          <li>Une phrase déjà retenue pour une autre RQ est écartée si une autre preuve existe</li>
-        </ul>
-        <dl class="io" style="margin-top:auto">
-          <dt>Sortie</dt><dd><code>slr_evidence.json</code> — preuves + <b>traces</b> par couple (requêtes, passages, rejets, causes)</dd>
-        </dl>
-      </div>
-      <div class="card agent rv" style="--d:2">
-        <div class="top"><span class="ico"><svg><use href="#i-layers"/></svg></span><h4>Synthèse</h4><span class="idx">06</span></div>
-        <p class="role">Patron <b>plan-and-execute</b> : plan → validation → exécution → replanification selon les facettes couvertes.</p>
-        <p class="role">Rédige à partir des <b>seules preuves vérifiées</b> (contrat <code>EvidenceItem</code>), pour un nombre quelconque de RQ ; une RQ sans preuve reçoit une section « aucune preuve ».</p>
-        <dl class="io" style="margin-top:auto">
-          <dt>Entrée</dt><dd>Preuves vérifiées</dd>
-          <dt>Sortie</dt><dd><code>synthesis_note.json</code> : une section par RQ, une affirmation par preuve</dd>
-        </dl>
-      </div>
-      <div class="card agent rv" style="--d:3;background:var(--bg2)">
-        <div class="top"><span class="ico navy"><svg><use href="#i-shield"/></svg></span><h4>Qualité</h4><span class="idx">07</span></div>
-        <p class="role">Compare chaque affirmation à la <b>citation exacte</b> de l'article :</p>
-        <ul class="pts">
-          <li><b>Chiffres</b> (sans LLM) : chaque nombre doit figurer dans la citation (« 99,6 % » ↔ « 99.6% »)</li>
-          <li><b>Pertinence</b> (1 appel LLM pour toutes) : la citation répond-elle à la RQ ?</li>
-          <li>Verdict <code>ACCEPT</code> / <code>REVISE</code> / <code>ESCALATE</code> et route de réparation</li>
-        </ul>
-        <dl class="io" style="margin-top:auto">
-          <dt>Sortie</dt><dd><code>quality_check.json</code>, synthèse validée</dd>
-        </dl>
-      </div>
-    </div>
-    <div class="card soft rv" style="--d:4;margin-top:14px;padding:12px 18px;display:flex;align-items:center;gap:16px">
-      <span class="ico"><svg><use href="#i-doc"/></svg></span>
-      <p style="font-size:13px;color:var(--ink2);line-height:1.45"><b style="color:var(--ink)">Livrables (<code>reporting/</code>)</b> — rapport Markdown avec section « Comportement du RAG », exports <b>BibTeX / RIS / CSV</b> (DOI normalisés), diagramme <b>PRISMA 2020</b> construit uniquement avec les nombres réellement produits, accord filtre / LLM.</p>
-    </div>
+    <table class="who roles rv" style="--d:1">
+      <thead><tr><th>Partie</th><th>Ce qu'elle fait</th><th>Type</th><th>Le LLM…</th><th>Le code…</th></tr></thead>
+      <tbody>
+        <tr class="fx" data-f="1"><td>Preuves</td><td>une citation par (question, article), ou abstention</td><td><span class="type ag">Agent RAG</span></td><td>choisit 0 à 2 phrases</td><td>cherche, raffine, vérifie mot pour mot</td></tr>
+        <tr class="fx" data-f="2"><td>Synthèse</td><td>rédige la synthèse par question</td><td><span class="type ag">Plan-and-execute</span></td><td>propose le plan (direct, CoT, ToT)</td><td>valide, exécute, replanifie</td></tr>
+        <tr class="fx" data-f="3"><td>Qualité</td><td>contrôle chaque affirmation</td><td><span class="type wf">Superviseur</span></td><td>juge la pertinence</td><td>vérifie les chiffres, route les réparations</td></tr>
+      </tbody>
+    </table>
+    <p class="small rv fx" data-f="4" style="--d:2;margin-top:22px"><b>Deux décisions rendues au code, après mesure :</b> le LLM de recherche bouclait 9 fois sur OpenAlex ; le décideur LLM du RAG répétait la même requête (−18 appels).</p>
   </div>
-  <div class="foot"><div>Le contrat <b>EvidenceItem</b> vit dans <code>core/</code> : <code>quality/</code> ne dépend pas de <code>synthesis/</code></div></div>
+  <aside class="notes"><ul>
+    <li>Preuves : boucle du TD06 (retrieve → facettes manquantes → raffiner → finish / abstain), décideur programmé en réel (<code>controlled_decider</code>) ; BM25 + dense, RRF, reranker, MMR ; vérification <code>difflib</code> par fenêtre.</li>
+    <li>Synthèse : 3 stratégies de plan (direct, CoT, ToT), la meilleure retenue sur des métriques ; repli sur un plan à règles si le plan du LLM est invalide (<code>limitation_replanner</code>).</li>
+    <li>Qualité : chiffres sans LLM, juge LLM de pertinence ; routage par règles sur les constats (<code>repair_target</code>) : quality → writing ou quality → rag → writing.</li>
+    <li>−18 appels : décideur LLM du TD06 supprimé, même requête que le décideur programmé, sur le run du 25/11.</li>
+  </ul></aside>
 </section>
 
-<!-- =========================================================
-     DIAPO 6 — ORCHESTRATION
-     ========================================================= -->
-<section class="slide" data-title="Orchestration">
-  <div class="head rv"><span class="no">06</span><div>
-    <div class="kicker">Mécanismes d'orchestration</div>
-    <h2>Des transitions autorisées, un budget, et des pannes qui restent locales.</h2>
-  </div></div>
+<!-- ===================== ORCHESTRATION : AMÉLIORATIONS ===================== -->
+<section class="slide">
+  <div class="head rv"><div class="kicker">Amélioration · orchestration</div>
+    <h2>Le superviseur <em>répare</em> au lieu de supprimer.</h2></div>
   <div class="body">
-    <div style="display:grid;grid-template-columns:1.12fr 1fr;gap:20px;flex:1;min-height:0">
-      <!-- Gauche : superviseur -->
-      <div class="card rv" style="--d:1;display:flex;flex-direction:column">
-        <h4><span class="ico"><svg><use href="#i-branch"/></svg></span>Superviseur TD08 : handoffs contrôlés</h4>
-        <svg viewBox="0 0 560 230" style="width:100%;margin:6px 0 4px" font-family="Inter,Segoe UI,system-ui,sans-serif">
-          <g font-size="12.5" font-weight="700" fill="#0F172A" text-anchor="middle">
-            <rect x="0"   y="96" width="88" height="40" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/><text x="44"  y="121">search</text>
-            <rect x="112" y="96" width="98" height="40" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/><text x="161" y="121">screening</text>
-            <rect x="234" y="96" width="72" height="40" rx="9" fill="#ECFDF5" stroke="#059669"/><text x="270" y="121">rag</text>
-            <rect x="330" y="96" width="86" height="40" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/><text x="373" y="121">writing</text>
-            <rect x="440" y="96" width="88" height="40" rx="9" fill="#0B1F4B"/><text x="484" y="121" fill="#FFFFFF">quality</text>
-            <rect x="440" y="186" width="88" height="34" rx="9" fill="#ECFDF5" stroke="#A7F3D0"/><text x="484" y="208" fill="#047857">finish</text>
-            <rect x="330" y="186" width="86" height="34" rx="9" fill="#FFFBEB" stroke="#FDE68A"/><text x="373" y="208" fill="#B45309">escalate</text>
-          </g>
-          <g stroke="#2563EB" stroke-width="1.7" marker-end="url(#ar)">
-            <line x1="89" y1="116" x2="108" y2="116"/><line x1="211" y1="116" x2="230" y2="116"/>
-            <line x1="307" y1="116" x2="326" y2="116"/><line x1="417" y1="116" x2="436" y2="116"/>
-          </g>
-          <line x1="484" y1="137" x2="484" y2="182" stroke="#059669" stroke-width="1.7" marker-end="url(#ar-e)"/>
-          <path d="M455 137 C440 170, 410 170, 398 184" fill="none" stroke="#B45309" stroke-width="1.7" marker-end="url(#ar-a)"/>
-          <!-- Retours de réparation -->
-          <path d="M470 95 C450 50, 395 50, 380 92" fill="none" stroke="#059669" stroke-width="1.7" stroke-dasharray="5 4" marker-end="url(#ar-e)"/>
-          <path d="M498 95 C480 10, 290 10, 274 92" fill="none" stroke="#059669" stroke-width="1.7" stroke-dasharray="5 4" marker-end="url(#ar-e)"/>
-          <text x="425" y="52" font-size="11" fill="#047857" text-anchor="middle" font-weight="600">RQ sans section</text>
-          <text x="330" y="22" font-size="11" fill="#047857" text-anchor="middle" font-weight="600">affirmation non soutenue → nouvelle recherche</text>
-        </svg>
-        <ul class="pts" style="margin-top:4px">
-          <li><code>validate_handoff</code> refuse une transition non autorisée, une preuve absente de l'état partagé ou un budget négatif.</li>
-          <li>Routes : <b>quality → writing → quality</b> et <b>quality → rag → writing → quality</b> ; la route est lue dans les constats, jamais dans le texte libre du juge.</li>
-          <li>Budgets relevés (<code>max_handoffs = 11</code>, <code>budget = 10</code>) : les valeurs par défaut s'arrêtaient avant le second passage par Quality.</li>
-        </ul>
-      </div>
-      <!-- Droite : robustesse -->
-      <div class="s6r" style="display:flex;flex-direction:column;gap:9px">
-        <div class="card rv" style="--d:2;padding:13px 16px">
-          <h4 style="font-size:14px"><span class="ico"><svg><use href="#i-refresh"/></svg></span>Chaîne typée et reprise</h4>
-          <p>Boucle sur <code>STAGE_ORDER</code> ; chaque étape remplit un <code>RunState</code> et peut <b>arrêter</b> le run. Un <code>checkpoint.json</code> permet la reprise à <code>screening</code> ou <code>evidence</code>.</p>
-        </div>
-        <div class="card rv" style="--d:3;padding:13px 16px">
-          <h4 style="font-size:14px"><span class="ico amb"><svg><use href="#i-alert"/></svg></span>Erreurs : réessayer, isoler, couper</h4>
-          <p><b>Retry</b> avec backoff exponentiel + jitter sur 429 / 5xx (<code>Retry-After</code> respecté). Chaque couple (RQ, étude) est une <b>unité isolée</b> ; après 3 échecs consécutifs, le <b>disjoncteur</b> marque le reste <code>skipped</code>.</p>
-        </div>
-        <div class="card rv" style="--d:4;padding:13px 16px">
-          <h4 style="font-size:14px"><span class="ico"><svg><use href="#i-zap"/></svg></span>Budget et replis</h4>
-          <p><code>CallBudget</code> global partagé (<code>--max-llm-calls</code>), cache gratuit, <code>BudgetExceeded</code> jamais réessayé. Replis : JSON si la sortie structurée échoue, ancienne méthode de requêtes, BM25 sans modèle dense.</p>
-        </div>
-        <div class="card rv" style="--d:5;padding:13px 16px">
-          <h4 style="font-size:14px"><span class="ico em"><svg><use href="#i-user"/></svg></span>Décider qui tranche</h4>
-          <p>&lt; 3 études incluses ou RQ sans preuve → requête <code>broad</code>/<code>core</code> en plus. L'humain tranche les seuls conflits ; le RAG devient autonome sur un type de cas après <b>≥ 90 % d'accord sur ≥ 8 décisions</b>.</p>
-        </div>
-      </div>
-    </div>
+    <table class="who orch rv" style="--d:1">
+      <thead><tr><th>Situation</th><th>Avant (TD08)</th><th>Maintenant</th><th>Valeur ajoutée</th></tr></thead>
+      <tbody>
+        <tr class="fx" data-f="1"><td>Affirmation non soutenue</td><td>mêmes preuves renvoyées</td><td>nouvelle recherche dans l'article</td><td class="val">0 → 75 % remplacées</td></tr>
+        <tr class="fx" data-f="2"><td>Trop peu de preuves</td><td>rien</td><td>retour à la recherche, 2 tours max</td><td class="val">corpus complété seul</td></tr>
+        <tr class="fx" data-f="3"><td>Budget du superviseur</td><td>arrêt avant le 2<sup>e</sup> contrôle</td><td>11 handoffs, budget 10</td><td class="val">réparation re-vérifiée</td></tr>
+        <tr class="fx" data-f="4"><td>Panne d'un appel</td><td>pas d'isolation</td><td>isolée + disjoncteur à 3</td><td class="val">le run continue</td></tr>
+        <tr class="fx" data-f="5"><td>Relance</td><td>tout recalculer</td><td>reprise + cache disque</td><td class="val">aucun appel repayé</td></tr>
+        <tr class="fx" data-f="6"><td>Humain</td><td>sélection seulement</td><td>aussi les preuves en conflit</td><td class="val">sollicité si utile</td></tr>
+      </tbody>
+    </table>
   </div>
-  <div class="foot"><div>Orchestration écrite en Python (<code>pipeline/slr_pipeline.py</code>, <code>quality/orchestrator.py</code>) : <b>transitions explicites et testées</b></div></div>
+  <aside class="notes"><ul>
+    <li>Réparation : avant, la route quality → rag retransmettait les mêmes preuves et le Writer retirait l'affirmation ; maintenant <code>make_evidence_repairer</code> relance une recherche dans la même étude (contexte doublé, phrases déjà utilisées masquées), la preuve est vérifiée mot pour mot puis réévaluée. 75 % mesuré sur le banc (étape 5).</li>
+    <li>Rétroaction : moins de 3 études incluses ou une RQ sans preuve → requête <code>broad</code>/<code>core</code> non exécutée, sélection des seuls nouveaux articles ; chaque déclencheur au plus une fois.</li>
+    <li>Budget : valeurs par défaut du TD08 <code>max_handoffs=7</code>, <code>budget=6</code> → arrêt avant le second passage par Quality.</li>
+    <li>Pannes : <code>FailureLog</code> par couple (RQ, étude) et par appel qualité ; retry avec backoff + jitter sur 429/5xx ; <code>CallBudget</code> global.</li>
+    <li>Reprise : <code>checkpoint.json</code>, <code>--resume-from screening|evidence</code> ; cache disque des réponses LLM.</li>
+    <li>Humain : cas en conflit seulement (quasi-citation, preuve contestée), 10 max ; autonomie du RAG après ≥ 90 % d'accord sur ≥ 8 décisions.</li>
+    <li>Honnêteté : le seul run réel (25/11) date d'avant ces changements (<code>BUDGET_EXHAUSTED</code>) ; un nouveau run live reste à faire pour le démontrer de bout en bout.</li>
+  </ul></aside>
 </section>
 
-<!-- =========================================================
-     DIAPO 7 — AMÉLIORATIONS
-     ========================================================= -->
-<section class="slide" data-title="Améliorations">
-  <div class="head rv"><span class="no">07</span><div>
-    <div class="kicker">Améliorations &amp; optimisations</div>
-    <h2>Quatre chantiers, chacun mesuré avant d'être adopté.</h2>
-  </div></div>
+
+<!-- ===================== REQUÊTES ===================== -->
+<section class="slide">
+  <div class="head rv"><div class="kicker">Amélioration · requêtes</div>
+    <h2>Une requête par question, <em>construite par le code</em>.</h2></div>
   <div class="body">
-    <div class="g4" style="flex:1;align-items:stretch">
-      <div class="card rv" style="--d:1;display:flex;flex-direction:column;gap:10px">
-        <span class="tag">Requêtes</span>
-        <h4 style="font-size:15px">Une requête pilotée par chaque RQ</h4>
-        <ul class="pts">
-          <li><b>Avant :</b> 2 listes de mots, une seule requête ; Crossref et S2 recevaient le titre brut du sujet</li>
-          <li><b>Après :</b> concepts par RQ → requêtes construites et validées en Python</li>
-          <li>Ancrage du domaine quand les RQ partagent moins de 2 concepts essentiels</li>
-          <li>1 appel en mode JSON ; réponse invalide retirée du cache</li>
-        </ul>
-        <div style="margin-top:auto;display:flex;flex-direction:column;gap:6px">
-          <span class="delta">Titres pertinents : 0/10 → 10/10</span>
-          <span class="delta amb">Jetons : 567 → 1 519</span>
-        </div>
+    <div class="g3" style="align-items:stretch">
+      <div class="card step rv fx" data-f="1" style="--d:1">
+        <div style="display:flex;align-items:center;gap:14px"><span class="n" style="background:var(--amb)">1</span><h3 style="margin:0">Décomposer</h3></div>
+        <p class="t">Concepts, synonymes, sigles, rôle <b>essentiel</b>.</p>
+        <span class="tool" style="margin-top:auto;align-self:flex-start">LLM Groq · JSON · 1 appel</span>
       </div>
-      <div class="card rv" style="--d:2;display:flex;flex-direction:column;gap:10px">
-        <span class="tag em">RAG · lot 1</span>
-        <h4 style="font-size:15px">Présenter la bonne phrase au LLM</h4>
-        <ul class="pts em">
-          <li>BM25 : mots vides FR + EN, accents neutralisés, racinisation légère</li>
-          <li>Multi-requête fusionnée par RRF</li>
-          <li>Fenêtres de phrases entières, sections pondérées</li>
-          <li>Jusqu'à 2 preuves par couple, en un appel</li>
-          <li>Réparation <code>quality→rag</code> par nouvelle recherche</li>
-        </ul>
-        <div style="margin-top:auto;display:flex;flex-direction:column;gap:6px">
-          <span class="delta">Couples trouvés FR : 0,56 → 1,0</span>
-          <span class="delta">Réparation réussie : 0 → 75 %</span>
-        </div>
+      <div class="card step rv fx" data-f="2" style="--d:2">
+        <div style="display:flex;align-items:center;gap:14px"><span class="n">2</span><h3 style="margin:0">Construire</h3></div>
+        <p class="t">Synonymes par <b>OR</b>, concepts par <b>AND</b>.</p>
+        <span class="tool" style="margin-top:auto;align-self:flex-start">Python · sans LLM</span>
       </div>
-      <div class="card rv" style="--d:3;display:flex;flex-direction:column;gap:10px">
-        <span class="tag em">RAG · lot 2</span>
-        <h4 style="font-size:15px">Chercher par le sens</h4>
-        <ul class="pts em">
-          <li>Embeddings denses multilingues locaux (mpnet, 768 dim.) + cache SQLite</li>
-          <li>Hybride BM25 + dense, MMR λ = 0,7</li>
-          <li>Défaut corrigé : le poids de section écrasait le RRF (force 0,25)</li>
-          <li>Reranker bge-v2-m3 limité à 5 candidats ; chunks 2 000 car.</li>
-        </ul>
-        <div style="margin-top:auto;display:flex;flex-direction:column;gap:6px">
-          <span class="delta">Sondes FR, rang 1 : 0,2 → 0,9</span>
-          <span class="delta amb">Reranker : ≈ 100 s CPU / 18 couples</span>
-        </div>
-      </div>
-      <div class="card rv" style="--d:4;display:flex;flex-direction:column;gap:10px">
-        <span class="tag gray">Robustesse &amp; coût</span>
-        <h4 style="font-size:15px">Un run qui coûte moins et casse moins</h4>
-        <ul class="pts">
-          <li>Décideur programmé au lieu du décideur LLM du TD06</li>
-          <li>Cache disque des réponses LLM (clé = modèle + schéma + prompt)</li>
-          <li>Screening et preuves en parallèle (4 workers), ordre déterministe conservé</li>
-          <li>Isolation des pannes, disjoncteur, budget global, reprise</li>
-          <li>Humain dans la boucle ciblé et auto-évaluation du RAG</li>
-        </ul>
-        <div style="margin-top:auto;display:flex;flex-direction:column;gap:6px">
-          <span class="delta">−1 appel LLM par couple (−18 sur le run du 25/11)</span>
-        </div>
+      <div class="card step rv fx" data-f="3" style="--d:3">
+        <div style="display:flex;align-items:center;gap:14px"><span class="n">3</span><h3 style="margin:0">Valider</h3></div>
+        <p class="t">Syntaxe, concepts présents, <b>doublons</b>.</p>
+        <span class="tool" style="margin-top:auto;align-self:flex-start">Analyseur booléen · Pydantic</span>
       </div>
     </div>
-    <p class="note rv" style="--d:5;margin-top:12px"><b>Lecture honnête :</b> le plan de requêtes coûte plus de jetons que l'ancienne méthode, en échange de requêtes par RQ ; « titres pertinents » = lecture manuelle des 10 premiers titres OpenAlex sur un essai, pas une mesure de précision.</p>
+    <div class="g3 rv fx" data-f="4" style="--d:4;margin-top:26px">
+      <div style="text-align:center"><div class="big em" style="font-size:50px">0 → 10</div><p class="small" style="margin-top:6px">premiers titres sur le sujet (/10)</p></div>
+      <div style="text-align:center"><div class="big blue" style="font-size:50px">10 → 17</div><p class="small" style="margin-top:6px">titres distincts trouvés</p></div>
+      <div style="text-align:center"><div class="big amb" style="font-size:50px">567 → 1 519</div><p class="small" style="margin-top:6px">jetons : la contrepartie</p></div>
+    </div>
   </div>
-  <div class="foot"><div>Détails : <b>docs/AMELIORATION_REQUETES.md</b>, <b>docs/AMELIORATION_RAG.md</b>, <b>docs/RAG_METRIQUES.md</b></div></div>
+  <aside class="notes"><ul>
+    <li>Avant : le LLM donnait deux listes de mots → une seule requête ; Crossref et Semantic Scholar recevaient le titre brut. Exemple hors sujet : « Synthetic data generation in digital health… ».</li>
+    <li>Avant : ("failure prediction" OR "maintenance forecasting" OR "synthetic data generation") AND ("generative AI" OR "large language model" OR "GPT"). Après : ("generative AI" OR GAN OR VAE …) AND ("predictive maintenance" OR "failure prediction" …).</li>
+    <li>Six types de requêtes (<code>core</code>, <code>broad</code>, <code>technical</code>, <code>methodological</code>, <code>application</code>, <code>focused</code>) ; exécutées : la principale sur 3 bases + 1 <code>focused</code> par RQ sur OpenAlex (≈ 30 articles).</li>
+    <li>Validateur : concepts essentiels obligatoires dans <code>core</code>/<code>technical</code>, termes génériques refusés, redondance si Jaccard &gt; 0,85. Repli sur l'ancienne méthode si le plan échoue.</li>
+    <li>Limite : « 10/10 » = lecture manuelle des titres sur un essai (27/11), pas une mesure de précision.</li>
+  </ul></aside>
 </section>
 
-<!-- =========================================================
-     DIAPO 8 — MÉTHODOLOGIE D'ÉVALUATION
-     ========================================================= -->
-<section class="slide" data-title="Évaluation">
-  <div class="head rv"><span class="no">08</span><div>
-    <div class="kicker">Méthodologie d'évaluation</div>
-    <h2>Un code qui s'exécute ne prouve rien : <em>quatre niveaux de mesure</em>.</h2>
-  </div></div>
+<!-- ===================== 11. RAG : PIPELINE ===================== -->
+<section class="slide">
+  <div class="head rv"><div class="kicker">RAG · le chemin d'une preuve</div>
+    <h2>Chaque étape, et l'<em>outil</em> qui la fait.</h2></div>
   <div class="body">
-    <div class="g4 rv" style="--d:1">
-      <div class="card" style="padding:15px 16px">
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px"><span class="ico"><svg><use href="#i-check"/></svg></span><b style="font-size:14px">1 · Tests logiciels</b></div>
-        <p class="note"><b>374 tests</b> pytest, en miroir de <code>slrresearch/</code>. Aucun LLM ni réseau : composants offline, fixtures, réponses Groq enregistrées pour la non-régression.</p>
-      </div>
-      <div class="card" style="padding:15px 16px;border-color:var(--em-b)">
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px"><span class="ico em"><svg><use href="#i-flask"/></svg></span><b style="font-size:14px">2 · Banc RAG à oracle</b></div>
-        <p class="note">Le LLM est remplacé par un oracle qui choisit la phrase annotée <b>si elle lui est présentée</b> : on mesure ce qui limite le LLM en amont. Une ligne par changement.</p>
-      </div>
-      <div class="card" style="padding:15px 16px">
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px"><span class="ico"><svg><use href="#i-zap"/></svg></span><b style="font-size:14px">3 · Rejeu réel Groq</b></div>
-        <p class="note"><code>replay_rag.py</code> rejoue la seule étape RAG (gpt-oss-20b) sur les documents et RQ du run du 25/11 ; <b>2 tirages</b>, le LLM n'étant pas déterministe.</p>
-      </div>
-      <div class="card" style="padding:15px 16px">
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px"><span class="ico"><svg><use href="#i-search"/></svg></span><b style="font-size:14px">4 · Requêtes & runs</b></div>
-        <p class="note"><code>compare_query_planning.py</code> : avant / après, volumes OpenAlex. <code>calculate_metrics.py</code> : kappa, abstentions, rejets, cache, par run.</p>
-      </div>
+    <div class="flow rv" style="--d:1">
+      <div class="node fx" data-f="1"><span class="k">1</span><h4>Découper</h4><p>Phrases entières, section détectée</p><span class="tool" style="margin-top:auto">2 000 car.</span></div>
+      <div class="node fx" data-f="2"><span class="k">2</span><h4>Chercher</h4><p>Mots exacts + sens</p><span class="tool" style="margin-top:auto">BM25 + mpnet</span></div>
+      <div class="node fx" data-f="2"><span class="k">3</span><h4>Fusionner</h4><p>Classements combinés</p><span class="tool" style="margin-top:auto">RRF k = 60</span></div>
+      <div class="node fx" data-f="2"><span class="k">4</span><h4>Reclasser</h4><p>Les 5 meilleurs relus finement</p><span class="tool" style="margin-top:auto">bge-reranker</span></div>
+      <div class="node fx" data-f="2"><span class="k">5</span><h4>Diversifier</h4><p>Passages variés, 6 au plus</p><span class="tool" style="margin-top:auto">MMR λ = 0,7</span></div>
+      <div class="node llm fx" data-f="3"><span class="k">6 · LLM</span><h4>Extraire</h4><p>0 à 2 phrases, ou abstention</p><span class="tool" style="margin-top:auto">Groq · 1 appel</span></div>
+      <div class="node ok fx" data-f="4"><span class="k">7</span><h4>Vérifier</h4><p>Mot pour mot dans la source</p><span class="tool" style="margin-top:auto">difflib</span></div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1.25fr;gap:18px;margin-top:16px;flex:1;min-height:0">
-      <div class="card soft rv" style="--d:2">
-        <h4><span class="ico em"><svg><use href="#i-db"/></svg></span>Le banc <code>benchmark.json</code></h4>
-        <ul class="pts em" style="margin-top:6px">
-          <li><b>2 textes intégraux + 4 résumés</b> réels issus du run live</li>
-          <li><b>3 RQ</b> posées en français <b>et</b> en anglais</li>
-          <li><b>9 couples</b> avec réponse annotée (17 phrases) ; <b>9 sans réponse</b>, où l'abstention est la bonne sortie</li>
-          <li><b>10 sondes</b> sans les termes du plan (36 et 67 chunks) : la recherche « par le sens »</li>
-          <li>Plan de requêtes = décomposition réelle enregistrée, rejouée sans appel</li>
-          <li>Seuils de non-régression dans <code>test_rag_benchmark.py</code></li>
-        </ul>
-      </div>
-      <div class="card rv" style="--d:3">
-        <h4><span class="ico"><svg><use href="#i-target"/></svg></span>Indicateurs suivis</h4>
-        <table style="margin-top:6px">
-          <thead><tr><th style="width:120px">Composant</th><th>KPI</th></tr></thead>
-          <tbody>
-            <tr><td><b>Retrieval</b></td><td>Couples trouvés, MRR, réponse au rang 1 / dans le top 3, réponses présentes dans le contexte</td></tr>
-            <tr><td><b>Preuves</b></td><td>Preuves vérifiées, part issue d'un texte intégral, conformité aux annotations, preuves jugées hors sujet, taux de rejet des propositions</td></tr>
-            <tr><td><b>Screening</b></td><td>Accord filtre / LLM, kappa de Cohen ; accord RAG / humain et kappa en boucle humaine</td></tr>
-            <tr><td><b>Coût</b></td><td>Appels LLM, jetons, contexte envoyé (caractères), temps CPU du reranker, lectures du cache</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-    <p class="note rv" style="--d:4;margin-top:10px"><b>Limites de la mesure :</b> banc petit (un couple pèse 0,11), un seul sujet, annotation par une seule personne ; l'oracle ne dit rien de la qualité du choix du LLM.</p>
+    <p class="t rv fx" data-f="4" style="--d:2;margin-top:24px;text-align:center"><b>Sortie :</b> citation + page + section — ou abstention.</p>
   </div>
-  <div class="foot"><div><code>python scripts/evaluate_rag.py --label "…"</code> → <b>history.jsonl</b> + <b>RAG_METRIQUES.md</b></div></div>
+  <aside class="notes"><ul>
+    <li>1 : <code>rag/chunking.py</code> — fenêtres de phrases entières, phrase coupée par un saut de page recollée ; section détectée (résultats, méthodes, bibliographie…).</li>
+    <li>2 : BM25 écrit dans le projet (<code>rag/retrieval.py</code>, k1 = 1,5, b = 0,75) + embeddings denses <code>paraphrase-multilingual-mpnet-base-v2</code> (sentence-transformers, local, cache SQLite).</li>
+    <li>3 : Reciprocal Rank Fusion (k = 60), puis poids de section adouci (force 0,25).</li>
+    <li>4 : cross-encoder <code>BAAI/bge-reranker-v2-m3</code> sur les 5 premiers candidats, ≈ 2 s CPU par paire.</li>
+    <li>5 : MMR λ = 0,7 ; mémoire de l'agent : 6 passages.</li>
+    <li>6 : <code>build_sentence_extractor(max_picks=2)</code>, sortie structurée.</li>
+    <li>7 : <code>difflib.SequenceMatcher</code> par fenêtre ; exacte = preuve ; ≥ 0,85 = quasi-citation envoyée à l'humain. Pas de base vectorielle : recherche exacte document par document.</li>
+  </ul></aside>
 </section>
 
-<!-- =========================================================
-     DIAPO 9 — RÉSULTATS
-     ========================================================= -->
-<section class="slide" data-title="Résultats">
-  <div class="head rv"><span class="no">09</span><div>
-    <div class="kicker">Résultats &amp; métriques</div>
-    <h2>Les textes intégraux parlent enfin, et la recherche trouve par le sens.</h2>
-  </div></div>
+
+<!-- ===================== RAG : AMÉLIORATIONS ===================== -->
+<section class="slide">
+  <div class="head rv"><div class="kicker">Amélioration · RAG</div>
+    <h2>Quatre changements décisifs, <em>chacun mesuré</em>.</h2></div>
   <div class="body">
-    <div style="display:grid;grid-template-columns:1fr 1.45fr;gap:20px;flex:1;min-height:0">
-      <!-- KPI : rejeu réel Groq -->
-      <div style="display:flex;flex-direction:column;gap:10px">
-        <div class="kicker rv" style="margin:0;color:var(--ink3)">Rejeu réel Groq · run du 25/11 · lot 2</div>
-        <div class="g2" style="gap:10px">
-          <div class="card kpi rv" style="--d:1"><div class="k">Preuves vérifiées</div><div class="v"><span class="from">4</span><span class="arrow">→</span><span class="to">7</span></div><div class="s">même corpus, mêmes RQ françaises</div></div>
-          <div class="card kpi rv" style="--d:2"><div class="k">Issues d'un texte intégral</div><div class="v"><span class="from">0</span><span class="arrow">→</span><span class="to em">2</span></div><div class="s">MTTR −25 % et −30 % face au témoin</div></div>
-          <div class="card kpi rv" style="--d:3"><div class="k">Conformes aux annotations</div><div class="v"><span class="from">2</span><span class="arrow">→</span><span class="to">5</span></div><div class="s">phrases-réponses annotées à la main</div></div>
-          <div class="card kpi rv" style="--d:4"><div class="k">Jugées hors sujet</div><div class="v"><span class="from">2</span><span class="arrow">→</span><span class="to em">0</span></div><div class="s">tient aussi à la variabilité du juge</div></div>
-        </div>
-        <div class="card soft rv" style="--d:5;padding:12px 16px">
-          <div class="k" style="font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);margin-bottom:8px">Requêtes · essai OpenAlex du 27/11</div>
-          <div style="display:flex;gap:18px">
-            <div><div class="bigstat" style="font-size:28px">10<small>/10</small></div><div class="statlbl">premiers titres sur le sujet (0/10 avant)</div></div>
-            <div><div class="bigstat" style="font-size:28px">17</div><div class="statlbl">titres distincts obtenus (10 avant)</div></div>
-          </div>
-        </div>
-        <div class="callout amb rv" style="--d:6;font-size:12.5px;padding:10px 14px">
-          RQ1 reste sans preuve pertinente : le corpus de ce run n'en contient presque pas. C'est la <b>recherche</b> qu'il faut élargir, pas le RAG.
-        </div>
+    <div class="g4" style="align-items:stretch;min-height:340px">
+      <div class="card imp rv fx" data-f="1" style="--d:1"><span class="tag em" style="align-self:flex-start">Lot 1</span>
+        <h3>BM25 bilingue + multi-requête</h3>
+        <p>Mots vides FR + EN, termes <b>anglais</b> du plan.</p>
+        <div class="eff"><div class="v">0/2 → 2/2</div><div class="l">textes intégraux utiles</div></div></div>
+      <div class="card imp rv fx" data-f="2" style="--d:2"><span class="tag em" style="align-self:flex-start">Lot 1</span>
+        <h3>Phrases entières + sections</h3>
+        <p>Plus de phrase <b>coupée</b> ; résultats favorisés.</p>
+        <div class="eff"><div class="v">0,78 → 1</div><div class="l">réponses retrouvées</div></div></div>
+      <div class="card imp rv fx" data-f="3" style="--d:3"><span class="tag" style="align-self:flex-start">Lot 2</span>
+        <h3>Hybride + bug corrigé</h3>
+        <p>Dense multilingue ; les sections <b>écrasaient</b> la fusion.</p>
+        <div class="eff"><div class="v">0,6 → 0,9</div><div class="l">sondes retrouvées</div></div></div>
+      <div class="card imp rv fx" data-f="4" style="--d:4"><span class="tag" style="align-self:flex-start">Lot 2</span>
+        <h3>Reranker</h3>
+        <p>Cross-encoder sur les <b>5</b> premiers seulement.</p>
+        <div class="eff"><div class="v">0,4 → 0,9</div><div class="l">sondes classées 1res</div></div></div>
+    </div>
+    <p class="small rv" style="--d:5;margin-top:18px;text-align:center">Banc annoté, questions en français, sans LLM ni réseau — un changement à la fois.</p>
+  </div>
+  <aside class="notes"><ul>
+    <li>Constat de départ : la bonne phrase n'était jamais présentée au LLM pour les textes intégraux.</li>
+    <li>Lot 1 (étapes 1a → 2b) : BM25 maison (k1 = 1,5, b = 0,75), accents neutralisés, racinisation légère ; multi-requête fusionnée par RRF ; fenêtres de phrases entières (avant : 400 car. qui coupaient les phrases) ; sections pondérées (résultats ×1,3, bibliographie ×0,3).</li>
+    <li>Lot 2 (étapes 9 → 16) : <code>paraphrase-multilingual-mpnet-base-v2</code> local + cache SQLite ; poids de section adouci à 0,25 ; MMR λ = 0,7 et mémoire 6 passages (sondes 0,9 → 1,0) ; <code>bge-reranker-v2-m3</code> sur 5 candidats (≈ 2 s CPU par passage) ; chunks 2 000 car.</li>
+    <li>Aussi : 2 preuves par appel, vérification par fenêtre, décideur programmé (−1 appel LLM par couple).</li>
+    <li>Sondes = 10 questions posées sans les termes du plan.</li>
+  </ul></aside>
+</section>
+
+<!-- ===================== 15. ÉVALUATION ===================== -->
+<section class="slide">
+  <div class="head rv"><div class="kicker">Méthodologie d'évaluation</div>
+    <h2>Un code qui tourne ne prouve rien :<br><em>quatre niveaux</em> de mesure.</h2></div>
+  <div class="body">
+    <div class="g4" style="align-items:stretch">
+      <div class="card rv fx" data-f="1" style="--d:1"><span class="ico"><svg><use href="#i-check"/></svg></span><h3 style="margin-top:16px">Tests</h3><p class="t"><b>394</b> tests, sans LLM ni réseau</p></div>
+      <div class="card em rv fx" data-f="2" style="--d:2"><span class="ico em" style="background:#fff"><svg><use href="#i-flask"/></svg></span><h3 style="margin-top:16px">Banc annoté</h3><p class="t">réponses annotées à la main, FR + EN</p></div>
+      <div class="card rv fx" data-f="3" style="--d:3"><span class="ico"><svg><use href="#i-zap"/></svg></span><h3 style="margin-top:16px">Rejeu réel</h3><p class="t">avec le LLM Groq, pour la <b>précision</b></p></div>
+      <div class="card rv fx" data-f="4" style="--d:4"><span class="ico"><svg><use href="#i-search"/></svg></span><h3 style="margin-top:16px">Runs</h3><p class="t">requêtes, sélection, coût</p></div>
+    </div>
+    <p class="t rv fx" data-f="5" style="--d:5;margin-top:28px;text-align:center"><b>Indicateurs :</b> rappel · précision · abstentions correctes · F1 · MRR · intervalle de confiance</p>
+  </div>
+  <aside class="notes"><ul>
+    <li>Banc <code>benchmark.json</code> : 2 textes intégraux + 4 résumés réels ; 3 RQ en FR et en EN ; 9 couples annotés (17 phrases) et 9 sans réponse ; 10 sondes.</li>
+    <li>L'oracle remplace le LLM et choisit la phrase annotée si elle lui est présentée → mesure ce qui limite le LLM en amont ; il ne peut pas mesurer la précision des preuves, d'où le rejeu réel.</li>
+    <li>IC 95 % de Wilson (<code>core/stats.py</code>), matrice par couple (<code>rag/evidence_metrics.py</code>).</li>
+    <li>Limites : banc petit (un couple pèse 0,11), un seul sujet, une seule annotatrice.</li>
+  </ul></aside>
+</section>
+
+
+<!-- ===================== 16. RÉSULTATS 1/2 ===================== -->
+<section class="slide">
+  <div class="head rv"><div class="kicker">Résultats · 1/2 — recherche</div>
+    <h2>Les textes intégraux parlent enfin.</h2></div>
+  <div class="body">
+    <div style="display:grid;grid-template-columns:330px 1fr;gap:34px;align-items:center">
+      <div style="display:flex;flex-direction:column;gap:20px">
+        <div class="card kpi rv fx" data-f="1" style="--d:1"><div class="k">Preuves vérifiées</div><div class="v"><span class="from">4</span><span class="arrow">→</span><span class="to">7</span></div></div>
+        <div class="card kpi rv fx" data-f="1" style="--d:2"><div class="k">Depuis un texte intégral</div><div class="v"><span class="from">0</span><span class="arrow">→</span><span class="to em">2</span></div></div>
       </div>
-      <!-- Barres : banc oracle -->
-      <div class="card rv" style="--d:2;display:flex;flex-direction:column;gap:14px">
+      <div class="card rv fx" data-f="2" style="--d:2;display:flex;flex-direction:column;gap:22px">
         <div style="display:flex;align-items:center;justify-content:space-between">
-          <div>
-            <h4 style="margin:0">Banc RAG à oracle — avant / configuration live finale</h4>
-            <div class="legend" style="margin-top:6px"><span><i style="background:#94A3B8"></i>Référence</span><span><i style="background:#2563EB"></i>Étape 16 (live)</span></div>
-          </div>
-          <div class="seg" id="langSeg">
-            <button class="on" data-lang="fr">RQ en français</button>
-            <button data-lang="en">RQ en anglais</button>
-          </div>
+          <div class="legend"><span><i style="background:#94A3B8"></i>Avant</span><span><i style="background:#2563EB"></i>Après</span></div>
+          <div class="seg" id="langSeg"><button class="on" data-lang="fr">Français</button><button data-lang="en">Anglais</button></div>
         </div>
-        <div class="bars" id="bars"><!-- rempli par le script (données ci-dessous) --></div>
-        <p class="note" style="margin-top:auto">Référence = étape 0 pour les couples (avant lot 1), étape 7 pour les sondes (introduites au lot 2). Coût de l'étape 16 : reranking sur 5 candidats, ≈ 2 s de CPU par paire notée ; aucun appel LLM supplémentaire. Source : <code>data/rag_benchmark/history.jsonl</code>.</p>
+        <div class="bars" id="bars"></div>
       </div>
     </div>
   </div>
-  <div class="foot"><div>Valeurs mesurées, non estimées : <b>live_checks/2026-11-29-lot2.json</b> · <b>RAG_METRIQUES.md</b> · <b>comparison.md</b></div></div>
+  <aside class="notes"><ul>
+    <li>KPI : rejeu réel Groq (gpt-oss-20b) de l'étape RAG sur le run du 25/11. Les textes intégraux donnent MTTR −25 % et −30 % face au témoin.</li>
+    <li>Barres (banc annoté) : « avant » = étape 0 pour la réponse retrouvée, étape 7 pour top 3 et rang 1 (sondes) ; « après » = configuration live finale.</li>
+    <li>Précision du contexte@k (nouvelle) : 0,73 FR / 0,79 EN ; 0,50 / 0,57 sur les seuls textes intégraux.</li>
+  </ul></aside>
 </section>
 
-<!-- =========================================================
-     DIAPO 10 — CONCLUSION & PERSPECTIVES
-     ========================================================= -->
-<section class="slide" data-title="Conclusion">
-  <div class="head rv"><span class="no">10</span><div>
-    <div class="kicker">Conclusion &amp; perspectives</div>
-    <h2>Une SLR assistée qui <em>sait se taire</em> — et le prouve par ses mesures.</h2>
-  </div></div>
-  <div class="body" style="justify-content:center">
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
-      <div style="display:flex;flex-direction:column;gap:14px">
-        <div class="kicker rv" style="margin:0;color:var(--em)">Valeur ajoutée</div>
-        <div class="card rv" style="--d:1;padding:13px 16px;display:flex;gap:13px"><span class="ico em"><svg><use href="#i-quote"/></svg></span><p><b>Traçabilité de bout en bout :</b> affirmation → citation exacte → page et section → étude → requête → RQ.</p></div>
-        <div class="card rv" style="--d:2;padding:13px 16px;display:flex;gap:13px"><span class="ico em"><svg><use href="#i-shield"/></svg></span><p><b>Fiabilité par construction :</b> vérification mot pour mot, contrôle des chiffres, abstention plutôt qu'invention, humain sur les seuls cas en conflit.</p></div>
-        <div class="card rv" style="--d:3;padding:13px 16px;display:flex;gap:13px"><span class="ico em"><svg><use href="#i-cpu"/></svg></span><p><b>Frugalité :</b> embeddings et reranker locaux, cache, budget global, un seul appel pour le plan de requêtes.</p></div>
-        <div class="card rv" style="--d:4;padding:13px 16px;display:flex;gap:13px"><span class="ico em"><svg><use href="#i-layers"/></svg></span><p><b>Généricité :</b> n'importe quel sujet, en français ou en anglais, avec un nombre quelconque de RQ ; une étape = un sous-paquet.</p></div>
+
+<!-- ===================== 17. RÉSULTATS 2/2 ===================== -->
+<section class="slide">
+  <div class="head rv"><div class="kicker">Résultats · 2/2 — précision et rappel</div>
+    <h2>Plus précis, toujours prudent.</h2></div>
+  <div class="body">
+    <div style="display:grid;grid-template-columns:auto 1fr;gap:44px;align-items:center">
+      <div class="rv fx" data-f="1" style="--d:1;display:flex;flex-direction:column;gap:14px;align-items:center">
+        <div class="cm"><div class="cm-t">Après (lot 2)</div>
+          <div class="cm-g">
+            <div class="cm-c tp"><b>4</b><span>VP</span></div><div class="cm-c fp zero"><b>0</b><span>FP</span></div>
+            <div class="cm-c fn"><b>5</b><span>FN</span></div><div class="cm-c tn"><b>9</b><span>VN</span></div>
+          </div></div>
+        <p class="small">Avant : 2 · 2 · 5 · 9</p>
       </div>
-      <div style="display:flex;flex-direction:column;gap:11px">
-        <div class="kicker rv" style="margin:0">Prochaines étapes</div>
-        <div class="card rv" style="--d:2;padding:14px 18px">
-          <table>
-            <tbody>
-              <tr><td style="width:24px;color:var(--blue);font-family:var(--mono)">1</td><td><b>Élargir la recherche</b> au-delà de 3 bases et exécuter les requêtes françaises déjà générées ; mesurer la pertinence et le rappel sur les résumés.</td></tr>
-              <tr><td style="color:var(--blue);font-family:var(--mono)">2</td><td><b>Enrichir le banc</b> : plus de sujets et de couples, double annotation avec accord inter-annotateurs.</td></tr>
-              <tr><td style="color:var(--blue);font-family:var(--mono)">3</td><td><b>Run live complet</b> de bout en bout pour mesurer la chaîne entière, pas seulement l'étape RAG rejouée.</td></tr>
-              <tr><td style="color:var(--blue);font-family:var(--mono)">4</td><td><b>Confirmer la fiabilité du mode JSON</b> sur davantage de lancements (2 réussis sur 2 à ce jour).</td></tr>
-              <tr><td style="color:var(--blue);font-family:var(--mono)">5</td><td><b>Évaluer le risque de biais</b> des études incluses, étape absente aujourd'hui.</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="callout amb rv" style="--d:4">
-          <b>Limite assumée :</b> le résultat n'est pas une SLR publiable — un seul évaluateur et un LLM, recherche non exhaustive, synthèse narrative à relire avant toute décision.
-        </div>
+      <div class="card rv fx" data-f="2" style="--d:2;display:flex;flex-direction:column;gap:22px">
+        <div class="legend"><span><i style="background:#94A3B8"></i>Avant</span><span><i style="background:#059669"></i>Après</span><span><i style="background:#0F172A;height:3px"></i>Intervalle 95 %</span></div>
+        <div class="bars em" id="bars2"></div>
+      </div>
+    </div>
+    <div class="callout amb rv fx" data-f="3" style="--d:3;margin-top:26px">Les <b>5 réponses manquées</b> sont perdues par l'abstention du LLM, <b>plus par la recherche</b>.</div>
+  </div>
+  <aside class="notes"><ul>
+    <li>18 couples (RQ, étude) : 9 avec réponse annotée, 9 sans. VP = preuve conforme ; FP = preuve non conforme ou sur un couple sans réponse ; FN = abstention alors qu'une réponse existe ; VN = abstention correcte.</li>
+    <li>Précision stricte 0,50 → 0,71 (5/7, IC 0,36–0,92) ; relâchée (juge LLM) 0,50 → 1,00 ; rappel 0,22 → 0,44 (IC 0,19–0,73) ; abstentions correctes 9/9 (IC 0,70–1,00) ; F1 0,31 → 0,61.</li>
+    <li>Le banc annoté retrouve les 9 couples ; le LLM n'en couvre que 4 → prochain levier : le prompt d'extraction.</li>
+  </ul></aside>
+</section>
+
+
+<!-- ===================== 18. PICOC & SÉCURITÉ ===================== -->
+<section class="slide">
+  <div class="head rv"><div class="kicker">Feuille de route · prévu</div>
+    <h2>Structurer avec <em>PICOC</em>, sécuriser la plateforme.</h2></div>
+  <div class="body">
+    <div class="g2" style="align-items:stretch">
+      <div class="card rv fx" data-f="1" style="--d:1">
+        <h3>PICOC</h3>
+        <div class="row"><span class="letter">P</span><span>Équipements industriels</span></div>
+        <div class="row"><span class="letter">I</span><span>IA générative</span></div>
+        <div class="row"><span class="letter">C</span><span>Maintenance prédictive classique</span></div>
+        <div class="row"><span class="letter">O</span><span>Précision · coûts · robustesse</span></div>
+        <div class="row"><span class="letter">C</span><span>Milieu industriel</span></div>
+      </div>
+      <div class="card rv fx" data-f="2" style="--d:2">
+        <h3>Sécurité</h3>
+        <div class="row"><span class="letter amb">1</span><span>Révoquer la <b>clé API</b> exposée</span></div>
+        <div class="row"><span class="letter amb">2</span><span>Fin du compte <b>admin / admin</b></span></div>
+        <div class="row"><span class="letter amb">3</span><span>Téléchargement <b>PDF</b> sécurisé</span></div>
+        <div class="row"><span class="letter amb">4</span><span>Protection contre l'<b>injection</b></span></div>
+        <div class="row"><span class="letter amb">5</span><span>Audit des <b>dépendances</b></span></div>
       </div>
     </div>
   </div>
-  <div class="foot"><div><b>SLRResearchAI</b> · Merci de votre attention</div></div>
+  <aside class="notes"><ul>
+    <li>PICOC : Kitchenham &amp; Charters (2007). Les facettes actuelles du plan (technology, task, outcome, context, baseline) en sont proches : PICOC ajoute la population et un cadre validé par l'humain. Servira aux requêtes, aux critères d'inclusion et aux facettes d'extraction. RQ3 n'a pas de vraie comparaison : ne pas forcer.</li>
+    <li>Sécurité (constats dans le code, non encore corrigés) : clé dans d'anciens commits → révoquer + <code>git filter-repo</code> ; <code>admin/admin</code> → écoute 127.0.0.1, mot de passe haché ; PDF : redirections suivies, sans plafond → HTTPS seul, IP privées bloquées, taille plafonnée, signature <code>%PDF</code> ; injection → délimiteurs + test piégé ; <code>pip-audit</code>.</li>
+  </ul></aside>
 </section>
+
+
+<!-- ===================== 20. MERCI ===================== -->
+<section class="slide cover">
+  <div class="left" style="flex:1">
+    <div class="brand rv"><span class="dot"></span>SLRResearchAI</div>
+    <h1 class="rv" style="--d:1;font-size:88px">Merci de votre<br><span>attention.</span></h1>
+    <div class="rule rv" style="--d:2"></div>
+    <p class="sub rv" style="--d:3;margin-top:0">Questions ?</p>
+    <div class="meta rv" style="--d:4;margin-top:28px;font-size:23px">
+      <div><svg class="i"><use href="#i-user"/></svg><b>Emna Kaaniche</b>&nbsp;&amp;&nbsp;<b>Molka Dammak</b></div>
+    </div>
+  </div>
+  <aside class="notes"><ul><li>Chiffres clés : précision 0,50 → 0,71 · 9/9 abstentions correctes · 0 → 2 preuves tirées d'un texte intégral · requêtes 0/10 → 10/10.</li></ul></aside>
+</section>
+
 
 </main>
 
-<!-- Contrôles discrets -->
 <div id="ui">
-  <button id="prev" title="Précédente (←)"><svg class="i"><use href="#i-left"/></svg></button>
-  <span id="count">1 / 10</span>
-  <button id="next" title="Suivante (→ ou Espace)"><svg class="i"><use href="#i-right"/></svg></button>
-  <button id="fs" title="Plein écran (F)"><svg class="i"><use href="#i-full"/></svg></button>
+  <button id="notesBtn" title="Notes du présentateur (N)"><svg class="i" style="width:18px;height:18px"><use href="#i-note"/></svg></button>
+  <button id="prev" title="Précédente (←)"><svg class="i" style="width:18px;height:18px"><use href="#i-left"/></svg></button>
+  <span id="count">1 / 14</span>
+  <button id="next" title="Suivante (→ ou Espace)"><svg class="i" style="width:18px;height:18px"><use href="#i-right"/></svg></button>
+  <button id="fs" title="Plein écran (F)"><svg class="i" style="width:18px;height:18px"><use href="#i-full"/></svg></button>
 </div>
-<div id="help">← → ou Espace pour naviguer · F plein écran</div>
+<div id="help">→ / Espace : point suivant · ← : retour · ↑ ↓ : diapo entière, sans effet · N : discours et chrono · F : plein écran · T : remettre le chrono à zéro</div>
+<aside id="notesPanel"><h4>Discours · chrono</h4><div id="notesBody"></div></aside>
 
 <script>
-/* =========================================================
-   DONNÉES DU BANC (data/rag_benchmark/history.jsonl → RAG_METRIQUES.md)
-   v0 = référence, v1 = étape 16 (configuration live finale)
-   ========================================================= */
+/* ---------- Banc annoté (history.jsonl / RAG_METRIQUES.md) ---------- */
 var BENCH = {
-  fr: [
-    {lab:"Couples trouvés",                 sub:"9 couples avec réponse · étape 0", v0:0.556, v1:1.0},
-    {lab:"Couples issus d'un texte intégral",sub:"étape 0",                         v0:0.0,   v1:1.0},
-    {lab:"Réponses présentes dans le contexte",sub:"étape 0",                       v0:0.389, v1:0.833},
-    {lab:"Sondes : réponse dans le top 3",  sub:"10 sondes · étape 7",              v0:0.5,   v1:1.0},
-    {lab:"Sondes : réponse au rang 1",      sub:"étape 7",                          v0:0.2,   v1:0.9}
-  ],
-  en: [
-    {lab:"Couples trouvés",                 sub:"9 couples avec réponse · étape 0", v0:0.667, v1:1.0},
-    {lab:"Couples issus d'un texte intégral",sub:"étape 0",                         v0:0.5,   v1:1.0},
-    {lab:"Réponses présentes dans le contexte",sub:"étape 0",                       v0:0.444, v1:0.889},
-    {lab:"Sondes : réponse dans le top 3",  sub:"10 sondes · étape 7",              v0:0.5,   v1:1.0},
-    {lab:"Sondes : réponse au rang 1",      sub:"étape 7",                          v0:0.4,   v1:0.8}
-  ]
+  fr: [ {lab:"Réponse retrouvée",     v0:0.556, v1:1.0},
+        {lab:"Réponse dans le top 3", v0:0.5,   v1:1.0},
+        {lab:"Réponse classée 1re",   v0:0.2,   v1:0.9},
+        {lab:"Précision du contexte", v0:null,  v1:0.733} ],
+  en: [ {lab:"Réponse retrouvée",     v0:0.667, v1:1.0},
+        {lab:"Réponse dans le top 3", v0:0.5,   v1:1.0},
+        {lab:"Réponse classée 1re",   v0:0.4,   v1:0.8},
+        {lab:"Précision du contexte", v0:null,  v1:0.786} ]
 };
-function fmt(x){ return (Math.round(x*100)/100).toString().replace('.', ','); }
-
-/* Construit (ou met à jour) les barres de la diapo 9 */
+/* ---------- Preuves réelles (docs/AMELIORATION_RAG.md) ; lo/hi = IC 95 % de Wilson ---------- */
+var EVID = [
+  {lab:"Précision",             v0:0.50,  v1:0.714, lo:0.36, hi:0.92},
+  {lab:"Rappel",                v0:0.222, v1:0.444, lo:0.19, hi:0.73},
+  {lab:"Abstentions correctes", v0:1.00,  v1:1.00,  lo:0.70, hi:1.00},
+  {lab:"F1",                    v0:0.31,  v1:0.61}
+];
+function f2(x){ return x.toFixed(2).replace('.', ','); }
+function barRow(d){
+  var r = document.createElement('div'); r.className = 'bar';
+  var ci = (d.lo !== undefined) ? '<div class="ci" style="left:' + (d.lo*100) + '%;width:' + ((d.hi-d.lo)*100) + '%"></div>' : '';
+  r.innerHTML = '<div class="lab">' + d.lab + '</div>' +
+    '<div class="track" style="--v0:' + (d.v0 === null ? 0 : d.v0) + ';--v1:' + d.v1 + '"><div class="b1"></div><div class="b0"></div>' + ci + '</div>' +
+    '<div class="val">' + (d.v0 === null ? 'nouveau ' : f2(d.v0) + ' → ') + '<b>' + f2(d.v1) + '</b></div>';
+  return r;
+}
 function renderBars(lang){
-  var box = document.getElementById('bars');
-  var rows = BENCH[lang];
-  if (!box.children.length){
-    rows.forEach(function(){
-      var r = document.createElement('div'); r.className = 'bar';
-      r.innerHTML = '<div class="lab"></div><div class="track"><div class="b1"></div><div class="b0"></div></div><div class="val"></div>';
-      box.appendChild(r);
-    });
-  }
-  rows.forEach(function(d, k){
-    var r = box.children[k];
-    r.querySelector('.lab').innerHTML = d.lab + '<small>' + d.sub + '</small>';
-    r.querySelector('.track').style.setProperty('--v0', d.v0);
-    r.querySelector('.track').style.setProperty('--v1', d.v1);
-    r.querySelector('.val').innerHTML = fmt(d.v0) + ' → <b>' + fmt(d.v1) + '</b>';
-  });
+  var box = document.getElementById('bars'); box.innerHTML = '';
+  BENCH[lang].forEach(function(d){ box.appendChild(barRow(d)); });
 }
 renderBars('fr');
+EVID.forEach(function(d){ document.getElementById('bars2').appendChild(barRow(d)); });
 document.querySelectorAll('#langSeg button').forEach(function(b){
   b.addEventListener('click', function(e){
     e.stopPropagation();
@@ -890,80 +728,125 @@ document.querySelectorAll('#langSeg button').forEach(function(b){
   });
 });
 
-/* =========================================================
-   MOTEUR DE PRÉSENTATION
-   ========================================================= */
+/* ---------- Discours (8 min) : intervenante, durée cible en secondes, texte ; ▶ = appuyer sur → ---------- */
+var SPEECH = [
+ {who:"Emna", t:20, x:"Bonjour. Nous vous présentons SLRResearchAI. C'est un système d'agents d'IA qui fait une revue de la littérature scientifique à notre place : il cherche des articles, les lit, et cite ses sources mot pour mot. Notre sujet d'exemple : l'IA générative pour la maintenance des machines industrielles."},
+ {who:"Emna", t:35, x:"Faire une revue de littérature prend beaucoup de temps : il faut chercher, trier, lire et résumer des dizaines d'articles. Une IA utilisée seule peut aussi inventer des sources. Nous avons donc construit notre propre système. Voici son premier essai réel, avant nos améliorations. ▶ Seulement quatre preuves, et elles venaient toutes des résumés. ▶ Les deux articles complets n'ont rien donné. ▶ Et l'IA de notre système ne répondait pas dans 78 % des cas. ▶ Notre but : automatiser ce travail, et que chaque phrase du rapport s'appuie sur une vraie citation."},
+ {who:"Emna", t:30, x:"Voici comment le système est organisé. ▶ Sept agents travaillent l'un après l'autre : on donne un sujet au début, et on obtient un rapport à la fin. ▶ Premier retour en arrière : s'il n'y a pas assez de preuves, le système relance une recherche. ▶ Deuxième retour : si le contrôle qualité trouve une phrase mal justifiée, il la fait corriger."},
+ {who:"Emna", t:40, x:"Pour chaque partie, on montre qui fait le travail : l'IA ou le code. Un agent, c'est quand l'IA décide elle-même de l'étape suivante. Un workflow, c'est quand le code décide. ▶ Le cadrage : l'IA découpe chaque question en mots-clés, et le code construit les requêtes. ▶ La recherche interroge trois bases d'articles. En pratique, c'est le code qui choisit : chaque base, une fois. ▶ La sélection : l'IA garde ou rejette chaque article ; en cas de doute, un humain décide. ▶ Les documents : seul le code travaille ; il télécharge les articles gratuits."},
+ {who:"Emna", t:40, x:"Ensuite, l'analyse, avec trois agents. ▶ Les preuves : l'IA choisit au plus deux phrases dans l'article, et le code vérifie qu'elles existent vraiment, mot pour mot. ▶ La synthèse : l'IA propose un plan, et le code le vérifie et l'applique. ▶ Le contrôle qualité : il vérifie les chiffres, regarde si la preuve répond à la question, et demande les corrections. ▶ Nous avons rendu deux décisions au code, parce que l'IA se trompait : elle cherchait neuf fois dans la même base, et elle répétait la même requête. L'IA produit, le code guide."},
+ {who:"Emna", t:50, x:"Première amélioration : la coordination entre les agents. Avant, quand une phrase était mal justifiée, on la supprimait. ▶ Maintenant, le système cherche une nouvelle preuve dans l'article : trois fois sur quatre, il en trouve une. ▶ S'il manque des preuves, il relance la recherche, deux fois au maximum. ▶ Chaque correction est vérifiée une deuxième fois. ▶ Si une étape tombe en panne, seule cette étape s'arrête ; le reste continue. ▶ On peut relancer le système sans repayer les appels déjà faits. ▶ Et on ne demande l'avis d'un humain que lorsque deux vérifications ne sont pas d'accord."},
+ {who:"Emna", t:35, x:"Deuxième amélioration : les requêtes de recherche. Avant, il y avait une seule requête pour tout le sujet. ▶ Maintenant, l'IA découpe chaque question en idées et en synonymes. ▶ Le code les assemble avec ET et OU, ▶ puis il vérifie que la requête est correcte. ▶ Résultat : avant, aucun des dix premiers articles ne parlait du sujet ; maintenant, les dix en parlent. Je laisse la parole à Molka."},
+ {who:"Molka", t:35, x:"La partie la plus importante, c'est la recherche de preuves dans les articles. On l'appelle le RAG. ▶ D'abord, on coupe le texte en morceaux, sans couper les phrases. ▶ Ensuite, on cherche les bons morceaux de deux façons, par les mots exacts et par le sens, puis on garde les meilleurs. ▶ L'IA choisit au plus deux phrases, ou dit qu'elle n'a rien trouvé. ▶ Enfin, le code vérifie que la phrase existe vraiment dans l'article. Sans cette vérification, pas de preuve."},
+ {who:"Molka", t:35, x:"Nous avons amélioré cette recherche étape par étape, en mesurant chaque changement. ▶ La recherche marche en français et en anglais : les articles complets donnent enfin des réponses. ▶ On ne coupe plus les phrases en deux : toutes les réponses sont retrouvées. ▶ On cherche aussi par le sens, et nous avons corrigé une erreur de calcul. ▶ Enfin, un modèle de tri met la bonne réponse en première position neuf fois sur dix."},
+ {who:"Molka", t:30, x:"Comment savoir si ça marche ? Un programme qui tourne ne suffit pas. ▶ Nous avons 394 tests automatiques. ▶ Des réponses correctes, préparées à la main, pour comparer. ▶ Un vrai essai avec l'IA, pour mesurer la précision. ▶ Et des mesures à chaque exécution. ▶ Nous regardons surtout deux choses : est-ce qu'on trouve les bonnes réponses, et est-ce que ce qu'on trouve est juste."},
+ {who:"Molka", t:30, x:"Les résultats. ▶ Avec la vraie IA, on passe de quatre à sept preuves, et deux viennent enfin des articles complets. ▶ Sur nos réponses préparées, la bonne réponse est toujours trouvée, et elle est en première position neuf fois sur dix."},
+ {who:"Molka", t:40, x:"Maintenant, la qualité des preuves. ▶ Après nos améliorations, aucune preuve fausse ; et quand il n'y avait pas de réponse, l'IA s'est toujours abstenue. ▶ La précision passe de 50 à 71 %, et le nombre de réponses trouvées double. Nos tests sont petits, donc ces chiffres restent à confirmer. ▶ Ce qui manque encore : cinq réponses, parce que l'IA n'ose pas répondre. C'est notre prochain chantier."},
+ {who:"Molka", t:35, x:"Pour la suite : aider l'IA à moins s'abstenir, et utiliser la validation humaine, qui est déjà en place. Nous avons aussi deux projets. ▶ PICOC : une méthode connue pour bien poser une question de recherche, en précisant la population, l'intervention, la comparaison, les résultats et le contexte. ▶ Et la sécurité : changer une clé d'accès qui a été exposée, supprimer le mot de passe par défaut, et mieux protéger le téléchargement des articles."},
+ {who:"Molka", t:20, x:"Pour résumer : nos agents corrigent leurs erreurs, ils sont plus précis, et ils n'inventent aucune citation. Notre système sait se taire quand il n'a pas de preuve. Merci de votre attention. Nous sommes prêtes à répondre à vos questions."}
+];
+function mmss(sec){ sec = Math.max(0, Math.round(sec)); return Math.floor(sec/60) + ':' + ('0' + sec % 60).slice(-2); }
+
+/* ---------- Moteur de présentation (diapos + mise au point pas à pas) ---------- */
 (function(){
   var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
-  var stage = document.getElementById('stage');
-  var progress = document.getElementById('progress');
-  var count = document.getElementById('count');
-  var prev = document.getElementById('prev'), next = document.getElementById('next');
+  var stage = document.getElementById('stage'), progress = document.getElementById('progress');
+  var count = document.getElementById('count'), prev = document.getElementById('prev'), next = document.getElementById('next');
   var ui = document.getElementById('ui'), help = document.getElementById('help');
-  var cur = -1, N = slides.length;
+  var panel = document.getElementById('notesPanel'), notesBody = document.getElementById('notesBody');
+  var N = slides.length, cur = -1, step = 0, t0 = null;
+  /* Nombre d'étapes de mise au point par diapo = plus grand data-f */
+  var steps = slides.map(function(sl){
+    var m = 0; sl.querySelectorAll('.fx').forEach(function(e){ m = Math.max(m, +e.dataset.f || 0); }); return m;
+  });
+  /* Cible cumulée (fin de chaque diapo) */
+  var cumul = [], acc = 0; SPEECH.forEach(function(sp){ acc += sp.t; cumul.push(acc); });
 
-  /* Mise à l'échelle : la scène 1280×720 remplit la fenêtre sans défilement */
-  function fit(){
-    var s = Math.min(window.innerWidth / 1280, window.innerHeight / 720);
-    stage.style.setProperty('--s', s);
+  function fit(){ stage.style.setProperty('--s', Math.min(window.innerWidth / 1280, window.innerHeight / 720)); }
+
+  /* Applique l'étape courante : 0 = vue d'ensemble, k = élément(s) data-f=k mis en avant */
+  function render(){
+    var sl = slides[cur];
+    sl.classList.toggle('focusing', step > 0);
+    sl.querySelectorAll('.fx').forEach(function(e){
+      var f = +e.dataset.f;
+      e.classList.toggle('cur', f === step);
+      e.classList.toggle('past', f < step);
+    });
+    var total = N + steps.reduce(function(a, b){ return a + b; }, 0), done = cur + 1;
+    for (var i = 0; i < cur; i++) done += steps[i];
+    progress.style.width = ((done + step) / total * 100) + '%';
+    count.textContent = (cur + 1) + ' / ' + N + (steps[cur] ? '  ·  ' + step + '/' + steps[cur] : '');
+    prev.disabled = cur === 0 && step === 0; next.disabled = cur === N - 1 && step === steps[cur];
   }
 
-  /* Affiche la diapo n, avec sens de transition */
-  function go(n){
+  function go(n, atEnd){
     n = Math.max(0, Math.min(N - 1, n));
-    if (n === cur) return;
-    slides.forEach(function(el, k){
-      el.classList.toggle('active', k === n);
-      el.classList.toggle('before', k < n);
-    });
-    cur = n;
-    progress.style.width = ((n + 1) / N * 100) + '%';
-    count.textContent = (n + 1) + ' / ' + N;
-    prev.disabled = n === 0; next.disabled = n === N - 1;
+    slides.forEach(function(el, k){ el.classList.toggle('active', k === n); el.classList.toggle('before', k < n); if (k !== n) el.classList.remove('focusing'); });
+    cur = n; step = atEnd ? steps[n] : 0;
+    render(); renderNotes();
     if (history.replaceState) history.replaceState(null, '', '#' + (n + 1));
   }
+  function forward(){ if (t0 === null) t0 = Date.now(); if (step < steps[cur]) { step++; render(); } else if (cur < N - 1) go(cur + 1, false); }
+  function backward(){ if (step > 0) { step--; render(); } else if (cur > 0) go(cur - 1, true); }
 
-  /* Clavier */
+  /* Panneau de notes : discours + chrono + détails */
+  function renderNotes(){
+    var sp = SPEECH[cur] || {who:'', t:0, x:''};
+    var text = sp.x.replace(/▶/g, '<span class="k">→</span>');
+    var details = slides[cur].querySelector('.notes');
+    notesBody.innerHTML =
+      '<div class="sp-head"><span class="who">' + sp.who + ' · ' + sp.t + ' s</span><span class="clock" id="clock"></span></div>' +
+      '<div class="speech">' + text + '</div>' +
+      (details ? '<h5>Détails pour les questions</h5>' + details.innerHTML : '');
+    tick();
+  }
+  function tick(){
+    var el = document.getElementById('clock'); if (!el) return;
+    var el_s = t0 === null ? 0 : (Date.now() - t0) / 1000;
+    el.textContent = mmss(el_s) + ' / cible ' + mmss(cumul[cur]);
+    el.classList.toggle('late', el_s > cumul[cur] + 10);
+  }
+  setInterval(tick, 1000);
+
+  function toggleFS(){
+    try { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); }
+    catch (err) { /* plein écran indisponible */ }
+  }
+  function toggleNotes(){ panel.classList.toggle('open'); }
+
   document.addEventListener('keydown', function(e){
     var k = e.key;
-    if (k === 'ArrowRight' || k === 'ArrowDown' || k === 'PageDown' || k === ' ' || k === 'Enter'){ e.preventDefault(); go(cur + 1); }
-    else if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'PageUp' || k === 'Backspace'){ e.preventDefault(); go(cur - 1); }
-    else if (k === 'Home'){ go(0); }
-    else if (k === 'End'){ go(N - 1); }
+    if (k === 'ArrowRight' || k === 'PageDown' || k === ' ' || k === 'Enter'){ e.preventDefault(); forward(); }
+    else if (k === 'ArrowLeft' || k === 'PageUp' || k === 'Backspace'){ e.preventDefault(); backward(); }
+    /* ↑ / ↓ : diapo précédente / suivante directement, affichée entière, sans mise au point */
+    else if (k === 'ArrowDown'){ e.preventDefault(); if (t0 === null) t0 = Date.now(); go(cur + 1, false); }
+    else if (k === 'ArrowUp'){ e.preventDefault(); go(cur - 1, false); }
+    else if (k === 'Home'){ go(0, false); }
+    else if (k === 'End'){ go(N - 1, false); }
     else if (k === 'f' || k === 'F'){ toggleFS(); }
+    else if (k === 'n' || k === 'N'){ toggleNotes(); }
+    else if (k === 't' || k === 'T'){ t0 = Date.now(); tick(); }   /* remet le chrono à zéro */
   });
-
-  /* Boutons */
-  prev.addEventListener('click', function(){ go(cur - 1); });
-  next.addEventListener('click', function(){ go(cur + 1); });
+  prev.addEventListener('click', backward);
+  next.addEventListener('click', forward);
   document.getElementById('fs').addEventListener('click', toggleFS);
-  function toggleFS(){
-    try {
-      if (document.fullscreenElement) document.exitFullscreen();
-      else document.documentElement.requestFullscreen();
-    } catch (err) { /* plein écran indisponible : sans effet */ }
-  }
-
-  /* Glisser (écrans tactiles) */
+  document.getElementById('notesBtn').addEventListener('click', toggleNotes);
   var x0 = null;
   document.addEventListener('touchstart', function(e){ x0 = e.touches[0].clientX; }, {passive:true});
   document.addEventListener('touchend', function(e){
     if (x0 === null) return;
     var dx = e.changedTouches[0].clientX - x0;
-    if (Math.abs(dx) > 50) go(cur + (dx < 0 ? 1 : -1));
+    if (Math.abs(dx) > 50) { if (dx < 0) forward(); else backward(); }
     x0 = null;
   });
-
-  /* Contrôles discrets : estompés après 2,5 s d'inactivité de la souris */
   var t;
   function wake(){ ui.classList.remove('idle'); clearTimeout(t); t = setTimeout(function(){ ui.classList.add('idle'); }, 2500); }
   document.addEventListener('mousemove', wake); wake();
-  setTimeout(function(){ help.style.opacity = 0; }, 5000);
-
-  window.addEventListener('resize', fit);
-  fit();
+  setTimeout(function(){ help.style.opacity = 0; }, 6000);
+  window.addEventListener('resize', fit); fit();
   var start = parseInt((location.hash || '').replace('#', ''), 10);
-  go(isNaN(start) ? 0 : start - 1);
+  go(isNaN(start) ? 0 : start - 1, false);
 })();
 </script>
 </body>
