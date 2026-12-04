@@ -147,9 +147,9 @@ def test_reponse_invalide_retiree_du_cache(questions, tmp_path):
             return SimpleNamespace(content=answers.pop(0))
 
     model = JsonFallbackModel(Chat(), cache=DiskCache(tmp_path))
-    with pytest.raises(QueryPlanningError):
-        build_query_plan(model, DEFAULT_TOPIC, questions)
+    # la réponse cassée est retirée du cache, puis le second essai (même appel) réussit
     assert build_query_plan(model, DEFAULT_TOPIC, questions).rq_plans and not answers
+    assert build_query_plan(model, DEFAULT_TOPIC, questions).rq_plans  # relu du cache : plus aucun appel
 
 
 @pytest.mark.parametrize("plan_ok", [True, False])

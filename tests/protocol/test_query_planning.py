@@ -131,6 +131,80 @@ def test_rq_ou_sujet_vide_et_reponse_llm_invalide():
                                      [NS(identifier="RQ1", question="Q")])
 
 
+def test_json_validate_failed_est_retente_une_fois_puis_abandonne():
+    """Groq renvoie parfois 400 json_validate_failed en mode JSON : un second essai, sans relire le cache."""
+    data = _fixture()
+
+    class FlakyJsonModel(MockModel):
+        def __init__(self, failures):
+            super().__init__(data, structured=False)
+            self.failures, self.forgotten = failures, 0
+            self.model_kwargs = {"response_format": {"type": "json_object"}}  # mode JSON : pas d'appel d'outil
+
+        def invoke(self, prompt):
+            if self.failures:
+                self.failures -= 1
+                self.calls += 1
+                raise RuntimeError("Error code: 400 - json_validate_failed")
+            return super().invoke(prompt)
+
+        def forget(self, prompt):
+            self.forgotten += 1
+
+    model = FlakyJsonModel(failures=1)
+    maps, _ = decompose_research_questions(model, TOPIC, _questions(data))
+    assert [m.rq_id for m in maps] == [r["rq_id"] for r in data["rqs"]]
+    assert model.calls == 2 and model.forgotten == 1
+
+    model = FlakyJsonModel(failures=2)
+    with pytest.raises(QueryPlanningError, match="json_validate_failed"):
+        decompose_research_questions(model, TOPIC, _questions(data))
+    assert model.calls == 2  # pas plus de deux essais : le quota Groq reste borné
+
+
+def test_la_reponse_refusee_par_groq_apparait_en_tete_de_l_erreur(capsys):
+    class GroqError(Exception):  # forme de groq.BadRequestError : le corps JSON est dans `.body`
+        def __init__(self, generated):
+            super().__init__("Error code: 400 - json_validate_failed " + "x" * 400)
+            self.body = {"error": {"code": "json_validate_failed", "failed_generation": generated}}
+
+    class Broken(MockModel):
+        model_kwargs = {"response_format": {"type": "json_object"}}
+
+        def invoke(self, prompt):
+            raise GroqError('{"rqs":[{"rq_id":"RQ1","concepts":[{"label":"x" CASSÉ')
+
+    with pytest.raises(QueryPlanningError) as info:
+        decompose_research_questions(Broken(), TOPIC, [NS(identifier="RQ1", question="Q")])
+    # la fin de la réponse est avant le message Groq : elle survit à la troncature à 300 caractères des artefacts
+    assert str(info.value).index("CASSÉ") < str(info.value).index("Error code")
+    assert "CASSÉ" in capsys.readouterr().err
+
+
+def test_chaines_vides_intercalees_entre_les_rq_ignorees():
+    """Forme réellement renvoyée par gpt-oss le 2026-12-04 : `rqs.1` et `rqs.3` étaient des chaînes vides."""
+    rq = lambda i: {"rq_id": f"RQ{i}", "concepts": [  # noqa: E731
+        {"label": "generative AI", "facet": "technology", "role": "essential", "terms": ["generative AI"]}]}
+    questions = [NS(identifier=f"RQ{i}", question=f"Q{i}") for i in (1, 2, 3)]
+    decomposition = Decomposition.model_validate({"rqs": [rq(1), "", rq(2), " ", rq(3)]})
+    maps, _ = normalize_decomposition(decomposition, questions)
+    assert [m.rq_id for m in maps] == ["RQ1", "RQ2", "RQ3"]
+    with pytest.raises(QueryPlanningError, match="RQ3"):  # une RQ réellement absente reste refusée
+        normalize_decomposition(Decomposition.model_validate({"rqs": [rq(1), "", rq(2)]}), questions)
+
+
+def test_le_modele_ne_recopie_plus_les_questions():
+    from slrresearch.protocol.query_planning.decomposition import build_decomposition_prompt
+
+    question = "Comment l’IA générative améliore-t-elle la maintenance ?"
+    prompt = build_decomposition_prompt(TOPIC, [NS(identifier="RQ1", question=question)])
+    assert '"question"' not in prompt
+    answer = {"rqs": [{"rq_id": "RQ1", "concepts": [
+        {"label": "generative AI", "facet": "technology", "role": "essential", "terms": ["generative AI"]}]}]}
+    maps, _ = normalize_decomposition(Decomposition.model_validate(answer), [NS(identifier="RQ1", question=question)])
+    assert maps[0].question == question  # la question validée est reprise telle quelle, sans passer par le LLM
+
+
 def test_repli_json_quand_la_sortie_structuree_echoue():
     data = _fixture()
     model = MockModel(data, structured=False)
