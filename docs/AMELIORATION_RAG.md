@@ -333,3 +333,96 @@ nouvel appel.
 - **Rappel de la recherche bibliographique** : non mesuré. Il faut un ensemble de référence, par exemple les
   articles cités par une revue existante sur l'IA générative et la maintenance prédictive, puis compter ceux
   que les requêtes retrouvent.
+
+# Prompt d'extraction : réponses partielles acceptées (01/12/2026)
+
+## Diagnostic (sans appel LLM)
+
+Les contextes envoyés au LLM ont été reconstruits avec la configuration live (dense + hybride + MMR 0,7 +
+rerank@5, chunks de 2 000 caractères) pour les 5 couples annotés manqués du rejeu du 29/11. **Dans les 5 cas,
+la phrase annotée figurait parmi les phrases numérotées présentées au LLM** (rangs 21 et 25 sur 26, 7 sur 8,
+2 sur 8, 7 sur 8, 3 sur 5). Le rappel n'était donc pas limité par la recherche mais par le prompt, qui
+demandait de préférer un résultat chiffré, d'éviter le contexte et de s'abstenir en cas de doute. Les
+réponses manquées sont qualitatives : bénéfice annoncé dans un résumé (« GANs for data augmentation… aims to
+improve failure prediction »), limite des approches traditionnelles opposée à la proposition, capacité de la
+méthode.
+
+## Changement
+
+`sentence_extractor.build_prompt` : une réponse partielle suffit si elle porte sur l'aspect précis demandé ;
+les preuves sont hiérarchisées (résultat chiffré > conclusion des auteurs > apport ou bénéfice attribué à leur
+propre approche > limite des approches traditionnelles opposée à la proposition, si la question porte sur
+cette comparaison) ; ne comptent pas un autre aspect, le contexte sans lien, la description de méthode, un
+autre travail cité. L'exemple d'« autre aspect » du prompt est volontairement étranger au banc. Aucun
+changement de recherche, de filtrage des candidates ni de vérification mot pour mot.
+
+## Effet mesuré (rejeu Groq réel, `live_checks/2026-12-01-prompt.json`, 18 couples : 9 annotés, 9 sans réponse)
+
+| Mesure | Lot 2 (29/11) | Prompt (01/12) |
+|---|---|---|
+| VP · FP · FN · VN (couples) | 4 · 0 · 5 · 9 | 6 · 1 · 3 · 8 |
+| Rappel par couple | 4/9 = 0,44 (IC 0,19–0,73) | **6/9 = 0,67** (IC 0,35–0,88) |
+| Précision par couple | 4/4 = 1,00 | 6/7 = 0,86 (IC 0,49–0,97) |
+| F1 par couple | 0,61 | **0,75** |
+| Abstentions correctes | 9/9 | 8/9 = 0,89 (IC 0,57–0,98) |
+| Précision stricte des preuves | 5/7 = 0,71 (IC 0,36–0,92) | 7/12 = 0,58 (IC 0,32–0,81) |
+| Précision relâchée (juge LLM) | 7/7 = 1,00 | 8/12 = 0,67 (IC 0,39–0,86) |
+
+Lecture :
+
+- **Gagné** : 2 couples annotés de plus reçoivent une preuve conforme (RQ3 × W4414054255, RQ2 × W4414054255),
+  et les preuves conformes passent de 5 à 7.
+- **Perdu** : 1 abstention correcte (RQ2 × W7203924579, gestion d'archives de ponts : 2 phrases hors sujet,
+  aussi jugées hors sujet par le juge). La **2e phrase** (`max_picks=2`) est devenue moins sélective : sur les
+  5 preuves non conformes, 2 forment ce faux positif et 3 sont des secondes phrases ajoutées à un couple déjà
+  correct (dont « independent
+  studies… (Noy und Zhang 2023) », un autre travail cité en auteur-année, que le filtre `cites_other_work` ne
+  repère pas : il ne connaît que les appels numériques « [12] »).
+- **Toujours manqués** : les 2 couples annotés de RQ1 (W4414054255, W4404030263) — le modèle s'abstient
+  encore sur la question « dans quelle mesure… améliore la précision », qui appelle une réponse chiffrée que
+  ces résumés ne donnent pas — et RQ2 × W7214516386 (texte intégral, phrases-réponses aux rangs 21 et 25).
+- Bilan : meilleur au niveau des couples (F1 0,61 → 0,75), moins précis au niveau des preuves. Avec 9 couples
+  annotés (un couple pèse 0,11) et des intervalles qui se recouvrent, aucun écart n'est significatif.
+
+## Correction : 2e phrase et citations auteur-année (`live_checks/2026-12-01-prompt-v2.json`)
+
+Deux changements pour récupérer la précision perdue :
+
+- Prompt (mode `max_picks=2`) : une 2e phrase seulement si c'est elle-même un résultat ou une conclusion des
+  auteurs ; sinon, une seule phrase.
+- `cites_other_work` écarte aussi les citations auteur-année (« (Noy und Zhang 2023) », « Smith et al. (2021) »),
+  mais **seulement si la phrase rapporte un autre travail** (studies, show, found, reported…). Une première
+  version sans cette condition écartait 45 phrases du banc, dont la phrase-réponse d'une sonde (« powered by the
+  Llama-2-70b-model (Touvron et al. 2023) » : la citation crédite un outil de l'article). La version retenue en
+  écarte 5, aucune annotée ; le banc à oracle est inchangé (entrée 20 : seul le nombre moyen de candidates baisse,
+  13,33 → 13,22 en FR).
+
+| Mesure | Lot 2 (29/11) | Prompt (01/12) | **Prompt corrigé** |
+|---|---|---|---|
+| VP · FP · FN · VN (couples) | 4 · 0 · 5 · 9 | 6 · 1 · 3 · 8 | 6 · 1 · 3 · 8 |
+| Rappel par couple | 4/9 = 0,44 | 6/9 = 0,67 | **6/9 = 0,67** (IC 0,35–0,88) |
+| F1 par couple | 0,61 | 0,75 | **0,75** |
+| Abstentions correctes | 9/9 | 8/9 | 8/9 = 0,89 (IC 0,56–0,98) |
+| Précision stricte des preuves | 5/7 = 0,71 | 7/12 = 0,58 | **7/10 = 0,70** (IC 0,40–0,89) |
+| Précision relâchée (juge LLM) | 7/7 | 8/12 | 6/10 = 0,60 (IC 0,31–0,83) |
+
+Lecture :
+
+- La précision des preuves revient au niveau du lot 2 (0,70 contre 0,71), avec 2 couples annotés de plus
+  couverts : le gain de rappel est conservé.
+- **RQ1 reçoit sa première preuve conforme** (W4404030263 : « Thanks to the use of synthetic data… it becomes
+  possible to predict the conditions in which the ESP function will start degrading »). En contrepartie, RQ2 ×
+  W4414054255 (limite des approches traditionnelles) n'est plus couvert : même score par couple, couples
+  différents. Avec 9 couples, l'écart d'un couple relève du bruit d'un appel LLM à l'autre.
+- La phrase « independent studies… (Noy und Zhang 2023) » n'est plus proposée au modèle.
+- Restent 3 preuves non conformes : le faux positif des archives de ponts (RQ2 × W7203924579, 1 phrase au lieu
+  de 2) et deux secondes phrases (W4404030263 pour RQ1, W4417455619 pour RQ2).
+- La précision relâchée baisse (6/10), mais le juge LLM marque hors sujet une preuve conforme à l'annotation
+  (RQ2 × W4404030263, « reducing downtime ») : c'est un proxy bruité.
+- **Coût à surveiller** : dans ce rejeu, la sortie structurée de `SentencePicks` a été refusée par Groq sur
+  environ 13 couples sur 18 (`BadRequestError` / `OutputParserException`), chaque fois rattrapée par le repli JSON
+  (un 2e appel). Les rejeux précédents n'ont pas gardé leur log : on ne peut pas dire si le nouveau prompt en est
+  la cause. À vérifier au prochain run live (compter les replis dans `events.jsonl`).
+
+Limites communes : 9 couples annotés (un couple pèse 0,11), un seul sujet, une seule annotatrice ; aucun écart
+n'est significatif. Piste restante : valider ces preuves par un humain (`human_valid`).

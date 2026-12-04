@@ -91,6 +91,20 @@ def split_sentences(text: str) -> list[str]:
 # Phrase qui résume un AUTRE travail : appel numérique « [36] », « [12, 14] », ou phrase qui
 # commence par un pronome renvoyant à d'autres auteurs (« They also… like that of Guo et al. »).
 _BRACKET_CITATION = re.compile(r"\[\d{1,3}(?:\s*[,–-]\s*\d{1,3})*\]")
+# Citation auteur-année : « (Noy und Zhang 2023) », « (Smith et al., 2020; Lee 2019) », « Smith et al. (2020) »
+# (rejeu live du 01/12/2026 : « independent studies… (Noy und Zhang 2023) » retenue comme preuve de l'article).
+_NAME = r"[A-Z][A-Za-zÀ-ÿ'’\-]+"
+_AUTHOR_YEAR_CITATION = re.compile(
+    rf"\({_NAME}(?:\s+(?:et\s+al\.?|and|und|&)(?:\s+{_NAME})?)?,?\s+(?:19|20)\d{{2}}[a-z]?(?:\s*[;,][^)]*)?\)"
+    rf"|\b{_NAME}\s+et\s+al\.?,?\s+\((?:19|20)\d{{2}}[a-z]?\)"
+)
+# Une citation auteur-année sert aussi à créditer un outil employé par l'article (« powered by the Llama-2-70b
+# model (Touvron et al. 2023) ») : seule une phrase qui RAPPORTE un autre travail est écartée.
+_REPORTS_OTHER_WORK = re.compile(
+    r"\b(?:stud(?:y|ies)|research(?:ers)?|literature|surveys?|reviews?|authors|previous(?:ly)?|prior|existing"
+    r"|show(?:s|ed|n)?|found|report(?:s|ed)?|demonstrat(?:e|es|ed)|confirm(?:s|ed)?|according)\b",
+    re.I,
+)
 _CONTEXT_START = re.compile(r"^(?:They|Their|These authors|Those authors|He|She)\b")
 # Appels de note restés AU MILIEU de la phrase (« scores 10- 1 2 and LLM ») : on ne peut pas les
 # retirer (la citation doit rester un extrait exact), donc on écarte la phrase.
@@ -108,13 +122,16 @@ _OWN_WORK = re.compile(
 def cites_other_work(sentence: str) -> bool:
     """Vrai pour une phrase de contexte qui rapporte le résultat d'un autre article.
 
-    Une phrase avec un appel numérique « [36] » est écartée, SAUF si elle porte sur l'étude elle-même
-    (« Our model reduced downtime by 23 %, compared with 15 % in [12] ») : c'est alors un résultat de
+    Une phrase avec un appel numérique « [36] », ou auteur-année « (Smith et al., 2020) » qui rapporte
+    un autre travail (« studies… show »), est écartée,
+    SAUF si elle porte sur l'étude elle-même (« Our model reduced downtime by 23 %, compared with 15 % in [12] ») : c'est alors un résultat de
     l'article, que l'ancien filtre faisait disparaître.
     """
     if _CONTEXT_START.match(sentence):
         return True
-    return bool(_BRACKET_CITATION.search(sentence)) and not _OWN_WORK.search(sentence)
+    cited = _BRACKET_CITATION.search(sentence) or (
+        _AUTHOR_YEAR_CITATION.search(sentence) and _REPORTS_OTHER_WORK.search(sentence))
+    return bool(cited) and not _OWN_WORK.search(sentence)
 
 
 def trim_noise(sentence: str) -> str:
@@ -187,16 +204,21 @@ def build_prompt(question: str, candidates: list[Candidate], max_picks: int = 1)
     if max_picks > 1:
         what = f"jusqu'à {max_picks} preuves DISTINCTES"
         choose = (f"Choisis au plus {max_picks} NUMÉROS de phrases qui répondent à la question, la meilleure d'abord ;\n"
-                  "une 2e phrase seulement si elle apporte un AUTRE résultat ou un autre aspect (pas une redite).")
+                  "une 2e phrase seulement si c'est elle-même un RÉSULTAT ou une CONCLUSION des auteurs (les deux\n"
+                  "premiers types ci-dessous) qui apporte un autre résultat (pas une redite) ; sinon, une seule phrase.")
         # Ne pas décrire la sortie comme du JSON (« liste d'objets {sentence_id, answer} ») : gpt-oss l'écrivait
         # alors en texte au lieu d'appeler l'outil (400 tool_use_failed sur 18 couples sur 18, live du 27/11/2026).
         output = "Remplis le champ picks avec les phrases retenues (numéro et réponse) ; laisse-le vide si aucune ne répond."
-        none = "- Si AUCUNE phrase ne répond à la question, laisse picks vide : c'est préférable à une phrase hors sujet."
+        none = ("- Laisse picks vide si AUCUNE phrase ne traite de l'aspect demandé : c'est préférable à une phrase\n"
+                "  hors sujet.")
     else:
         what, output = "UNE preuve", "Réponds par sentence_id (un entier) et answer."
         choose = "Choisis le NUMÉRO de la phrase qui répond le mieux à la question."
-        none = ("- Si AUCUNE phrase ne répond à la question, réponds sentence_id = 0 : c'est préférable à une\n"
+        none = ("- Réponds sentence_id = 0 si AUCUNE phrase ne traite de l'aspect demandé : c'est préférable à une\n"
                 "  phrase hors sujet.")
+    # Abstentions excessives mesurées en live (29/11/2026) : sur 5 couples annotés manqués, la phrase-réponse
+    # figurait 5 fois sur 5 parmi les candidates ; le modèle refusait les réponses PARTIELLES ou qualitatives
+    # (bénéfice annoncé dans un résumé, limite des approches traditionnelles opposée à la proposition).
     return f"""Tu aides à extraire {what} d'un article scientifique (en anglais).
 Question de recherche : {question}
 
@@ -204,8 +226,16 @@ Voici des phrases extraites de l'article, numérotées :
 {listing}
 
 {choose}
-- Préfère un RÉSULTAT chiffré (sensibilité, rappel, précision, temps, coût…) ou une conclusion
-  des auteurs SUR LEUR PROPRE ÉTUDE ; évite le contexte général et les phrases de méthode.
+- Une preuve n'a pas à répondre ENTIÈREMENT à la question : une réponse partielle suffit si elle porte
+  sur l'aspect précis demandé (le même résultat, la même technique, la même comparaison).
+- Comptent comme preuves, du plus fort au plus faible : un RÉSULTAT chiffré de l'étude ; une conclusion
+  des auteurs sur leur propre étude ; un apport, un mécanisme ou un bénéfice que les auteurs attribuent à
+  leur propre approche (fréquent quand seul le résumé est disponible) ; une limite des approches
+  traditionnelles que l'article oppose explicitement à sa proposition, si la question porte sur cette
+  comparaison.
+- Ne compte PAS : une phrase sur un autre aspect que celui demandé (par exemple la satisfaction des
+  utilisateurs quand la question porte sur le coût), le contexte général sans lien avec la
+  question, une simple description de la méthode.
 - Une phrase qui résume un AUTRE travail (titre d'article cité, « previous studies showed… »)
   n'est pas une preuve de cet article.
 {none}

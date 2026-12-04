@@ -127,6 +127,21 @@ def test_appel_numerique_garde_quand_la_phrase_porte_sur_l_etude():
     assert cites_other_work("Previous systems reduced MTTR by 20% [12].")
 
 
+def test_citation_auteur_annee_ecartee_sauf_si_la_phrase_porte_sur_l_etude():
+    # Rejeu live du 01/12/2026 : cette phrase d'un autre travail avait été retenue comme preuve.
+    assert cites_other_work("Additionally independent studies on LLM based assistance systems "
+                            "(Noy und Zhang 2023) show even higher potentials in operational efficiency.")
+    assert cites_other_work("Recent studies found that GAN augmentation improved fault detection (Smith et al., 2020; Lee 2019).")
+    # Citation qui crédite un outil employé par l'article : phrase-réponse d'une sonde du banc, gardée.
+    assert not cites_other_work("The System Definition , powered by the Llama-2-70b-model (Touvron et al. 2023) , "
+                                "functions as a reasoning framework that defines and orchestrates data analytic processes.")
+    assert cites_other_work("Smith et al. (2021) reported a 12% gain in failure prediction accuracy.")
+    assert not cites_other_work("Our model outperformed the baseline of Smith et al. (2021) by 8%.")
+    # Une année seule n'est pas une citation.
+    assert not cites_other_work("The pilot study (conducted in 2023) reduced downtime by 15% on the test line.")
+    assert not cites_other_work("The Weibull model (Table 2, 2021 data) predicted failures within two days.")
+
+
 from slrresearch.rag.sentence_extractor import SentencePicks  # noqa: E402
 
 
@@ -152,6 +167,17 @@ def test_prompt_multiple_ne_decrit_pas_la_sortie_comme_du_json():
     context, _ = _context()
     prompt = build_prompt("q", candidate_sentences(context), max_picks=2)
     assert "{" not in prompt and "[]" not in prompt and "picks" in prompt
+
+
+def test_prompt_accepte_une_reponse_partielle_sur_l_aspect_demande():
+    # Live du 29/11/2026 : 5 couples annotés manqués sur 9, phrase-réponse présente parmi les candidates
+    # à chaque fois ; le modèle s'abstenait sur les réponses partielles ou qualitatives.
+    from slrresearch.rag.sentence_extractor import build_prompt
+    context, _ = _context()
+    for max_picks in (1, 2):
+        prompt = build_prompt("q", candidate_sentences(context), max_picks=max_picks)
+        assert "réponse partielle suffit" in prompt and "aspect" in prompt
+        assert "AUTRE travail" in prompt  # le filtre des travaux cités reste en place
 
 
 def test_phrase_contenant_une_consigne_jamais_proposee_au_modele():

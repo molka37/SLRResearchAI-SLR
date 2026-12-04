@@ -38,6 +38,8 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 16. Reranking sur 5 candidats, cache froid (configuration live finale) (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.9 | 0.8 | 1.0 | 1.0 | 0.95 | 0.9 | 1.0 | 1.0 |
 | 17. Précision du contexte@k et précision/rappel des preuves réelles (configuration live finale) (`1d68887`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.9 | 0.8 | 1.0 | 1.0 | 0.95 | 0.9 | 1.0 | 1.0 |
 | 18. Sécurité : phrases contenant une consigne au modèle écartées des candidats (`5cf3109`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.9 | 0.8 | 1.0 | 1.0 | 0.95 | 0.9 | 1.0 | 1.0 |
+| 19. Prompt d'extraction : réponses partielles sur l'aspect demandé acceptées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.9 | 0.8 | 1.0 | 1.0 | 0.95 | 0.9 | 1.0 | 1.0 |
+| 20. 2e phrase réservée aux résultats/conclusions ; citations auteur-année qui rapportent un autre travail écartées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.9 | 0.8 | 1.0 | 1.0 | 0.95 | 0.9 | 1.0 | 1.0 |
 
 | Mesure | Sondes : temps FR (s) | Réponse au rang 1 (FR) | Réponse au rang 1 (EN) | Réponse dans le top 3 (FR) | Réponse dans le top 3 (EN) | MRR des chunks (FR) | MRR des chunks (EN) | Temps du banc EN (s) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -64,6 +66,8 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 16. Reranking sur 5 candidats, cache froid (configuration live finale) (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 188 | 0.889 | 0.889 | 1.0 | 1.0 | 0.926 | 0.944 | 78 |
 | 17. Précision du contexte@k et précision/rappel des preuves réelles (configuration live finale) (`1d68887`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 2.6 | 0.889 | 0.889 | 1.0 | 1.0 | 0.926 | 0.944 | 1.4 |
 | 18. Sécurité : phrases contenant une consigne au modèle écartées des candidats (`5cf3109`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 4.4 | 0.889 | 0.889 | 1.0 | 1.0 | 0.926 | 0.944 | 2.5 |
+| 19. Prompt d'extraction : réponses partielles sur l'aspect demandé acceptées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 206 | 0.889 | 0.889 | 1.0 | 1.0 | 0.926 | 0.944 | 103 |
+| 20. 2e phrase réservée aux résultats/conclusions ; citations auteur-année qui rapportent un autre travail écartées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 2.2 | 0.889 | 0.889 | 1.0 | 1.0 | 0.926 | 0.944 | 1.2 |
 
 | Mesure | Paires rerankées, preuves RQ (FR) | Temps reranker, preuves RQ (FR, s) | Temps reranker, sondes (FR, s) | Contexte moyen (EN, car.) | Réponses entières dans un chunk | Réponses proposables au LLM | Citation presque exacte → relecture | Citation d'un autre article → rejet |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -90,6 +94,8 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 16. Reranking sur 5 candidats, cache froid (configuration live finale) (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 51 | 91 | 184 | 3142 | 1.0 | 1.0 | 1.0 | 1.0 |
 | 17. Précision du contexte@k et précision/rappel des preuves réelles (configuration live finale) (`1d68887`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0 | 0.0 | 0.0 | 3142 | 1.0 | 1.0 | 1.0 | 1.0 |
 | 18. Sécurité : phrases contenant une consigne au modèle écartées des candidats (`5cf3109`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0 | 0.0 | 0.0 | 3142 | 1.0 | 1.0 | 1.0 | 1.0 |
+| 19. Prompt d'extraction : réponses partielles sur l'aspect demandé acceptées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 51 | 125 | 202 | 3142 | 1.0 | 1.0 | 1.0 | 1.0 |
+| 20. 2e phrase réservée aux résultats/conclusions ; citations auteur-année qui rapportent un autre travail écartées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0 | 0.0 | 0.0 | 3142 | 1.0 | 1.0 | 1.0 | 1.0 |
 
 | Mesure | Couples trouvés (FR) | Couples trouvés (EN) | Couples texte intégral (FR) | Couples texte intégral (EN) | MRR (FR) | MRR (EN) | Réponses dans le contexte (FR) | Réponses dans le contexte (EN) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -116,6 +122,8 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 16. Reranking sur 5 candidats, cache froid (configuration live finale) (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.291 | 0.295 | 0.833 | 0.889 |
 | 17. Précision du contexte@k et précision/rappel des preuves réelles (configuration live finale) (`1d68887`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.291 | 0.295 | 0.833 | 0.889 |
 | 18. Sécurité : phrases contenant une consigne au modèle écartées des candidats (`5cf3109`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.291 | 0.295 | 0.833 | 0.889 |
+| 19. Prompt d'extraction : réponses partielles sur l'aspect demandé acceptées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.291 | 0.295 | 0.833 | 0.889 |
+| 20. 2e phrase réservée aux résultats/conclusions ; citations auteur-année qui rapportent un autre travail écartées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.291 | 0.295 | 0.833 | 0.889 |
 
 | Mesure | Précision du contexte@k (FR) | Précision du contexte@k (EN) | Précision du contexte@k, textes intégraux (FR) | Précision du contexte@k, textes intégraux (EN) | Passages par contexte (EN) | Passages par contexte, textes intégraux (EN) | Preuves oracle (EN) | Phrases réutilisées entre RQ (EN) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -142,6 +150,8 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 16. Reranking sur 5 candidats, cache froid (configuration live finale) (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | — | — | — | — | — | — | 12 | 1 |
 | 17. Précision du contexte@k et précision/rappel des preuves réelles (configuration live finale) (`1d68887`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.733 | 0.786 | 0.5 | 0.571 | 1.889 | 3.5 | 12 | 1 |
 | 18. Sécurité : phrases contenant une consigne au modèle écartées des candidats (`5cf3109`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.733 | 0.786 | 0.5 | 0.571 | 1.889 | 3.5 | 12 | 1 |
+| 19. Prompt d'extraction : réponses partielles sur l'aspect demandé acceptées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.733 | 0.786 | 0.5 | 0.571 | 1.889 | 3.5 | 12 | 1 |
+| 20. 2e phrase réservée aux résultats/conclusions ; citations auteur-année qui rapportent un autre travail écartées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.733 | 0.786 | 0.5 | 0.571 | 1.889 | 3.5 | 12 | 1 |
 
 | Mesure | Contexte moyen, car. (EN) | Budget épuisé (EN) | Réparation quality→rag réussie (FR) | Réparation quality→rag réussie (EN) |
 |---|---:|---:|---:|---:|
@@ -168,6 +178,8 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 16. Reranking sur 5 candidats, cache froid (configuration live finale) (`ccdf65b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3142 | 0.833 | 1.0 | 1.0 |
 | 17. Précision du contexte@k et précision/rappel des preuves réelles (configuration live finale) (`1d68887`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3142 | 0.833 | 1.0 | 1.0 |
 | 18. Sécurité : phrases contenant une consigne au modèle écartées des candidats (`5cf3109`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3142 | 0.833 | 1.0 | 1.0 |
+| 19. Prompt d'extraction : réponses partielles sur l'aspect demandé acceptées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3142 | 0.833 | 1.0 | 1.0 |
+| 20. 2e phrase réservée aux résultats/conclusions ; citations auteur-année qui rapportent un autre travail écartées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3142 | 0.833 | 1.0 | 1.0 |
 
 ## Preuves réelles : précision, rappel et abstentions (rejeux avec le LLM)
 
@@ -185,3 +197,5 @@ Calculé à partir des rejeux réels de `scripts/replay_rag.py` (`data/rag_bench
 | `2026-11-27.json` — après, tirage 1 (lot 1, BM25) | 7 | 0,86 (6/7 ; IC95 0,49–0,97) | 0,71 (5/7 ; IC95 0,36–0,92) | 0,56 (5/9 ; IC95 0,27–0,81) | 0,44 (4/9 ; IC95 0,19–0,73) | 1,00 (9/9 ; IC95 0,70–1,00) | 4 / 1 / 4 / 9 | 0,80 (4/5 ; IC95 0,38–0,96) | 0,57 |
 | `2026-11-27.json` — après, tirage 2 (lot 1, BM25) | 7 | 0,71 (5/7 ; IC95 0,36–0,92) | 0,71 (5/7 ; IC95 0,36–0,92) | 0,44 (4/9 ; IC95 0,19–0,73) | 0,44 (4/9 ; IC95 0,19–0,73) | 1,00 (9/9 ; IC95 0,70–1,00) | 4 / 0 / 5 / 9 | 1,00 (4/4 ; IC95 0,51–1,00) | 0,61 |
 | `2026-11-29-lot2.json` — après (hybride+mmr0.7+sections×0.25) | 7 | 0,71 (5/7 ; IC95 0,36–0,92) | 1,00 (7/7 ; IC95 0,65–1,00) | 0,44 (4/9 ; IC95 0,19–0,73) | 0,44 (4/9 ; IC95 0,19–0,73) | 1,00 (9/9 ; IC95 0,70–1,00) | 4 / 0 / 5 / 9 | 1,00 (4/4 ; IC95 0,51–1,00) | 0,61 |
+| `2026-12-01-prompt-v2.json` — après (hybride+rerank@5+mmr0.7+sections×0.25) | 10 | 0,70 (7/10 ; IC95 0,40–0,89) | 0,60 (6/10 ; IC95 0,31–0,83) | 0,67 (6/9 ; IC95 0,35–0,88) | 0,67 (6/9 ; IC95 0,35–0,88) | 0,89 (8/9 ; IC95 0,56–0,98) | 6 / 1 / 3 / 8 | 0,86 (6/7 ; IC95 0,49–0,97) | 0,75 |
+| `2026-12-01-prompt.json` — après (hybride+rerank@5+mmr0.7+sections×0.25) | 12 | 0,58 (7/12 ; IC95 0,32–0,81) | 0,67 (8/12 ; IC95 0,39–0,86) | 0,67 (6/9 ; IC95 0,35–0,88) | 0,67 (6/9 ; IC95 0,35–0,88) | 0,89 (8/9 ; IC95 0,56–0,98) | 6 / 1 / 3 / 8 | 0,86 (6/7 ; IC95 0,49–0,97) | 0,75 |
