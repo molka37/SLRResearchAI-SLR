@@ -45,6 +45,8 @@ def parse_args():
     parser.add_argument("--no-rerank", action="store_true", help="live : sans reranking cross-encoder (gagne ~2 s de CPU par paire notée)")
     parser.add_argument("--no-feedback", action="store_true",
                         help="live : sans recherche complémentaire quand la sélection ou les preuves manquent de matière")
+    parser.add_argument("--compare-strategies", action="store_true",
+                        help="live : génère les plans direct, CoT et ToT même quand le premier est déjà optimal (5 appels LLM de plus)")
     parser.add_argument("--max-llm-calls", type=int, default=None,
                         help="live : plafond d'appels LLM du run (hors cache) ; au-delà, le run se termine avec ce qu'il a")
     parser.add_argument("--resume-from", choices=RESUMABLE_STAGES,
@@ -70,6 +72,7 @@ def build_components(args, settings: Settings | None = None):
         rerank=not args.no_rerank,
         max_llm_calls=args.max_llm_calls,
         feedback=not args.no_feedback,
+        compare_strategies=args.compare_strategies,
     )
 
 

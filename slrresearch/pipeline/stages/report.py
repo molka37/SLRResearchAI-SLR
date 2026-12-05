@@ -172,6 +172,9 @@ def build_slr_report(run: RunState, synthesis, evidence: list[EvidenceItem]) -> 
     if synthesis:
         metrics = {(c["metrics"].rq_coverage, c["metrics"].consistency, c["metrics"].section_coverage) for c in synthesis.comparisons if c["metrics"].valid}
         why = "métriques identiques entre stratégies valides : la première est retenue" if len(metrics) == 1 else "meilleur triplet couverture des RQ / cohérence / complétude"
+        if synthesis.skipped_strategies:
+            why = (f"plan optimal : couverture des RQ, cohérence et complétude à 1 ; {', '.join(synthesis.skipped_strategies)} "
+                   "non générés, ils ne pouvaient pas être retenus")
         lines += ["", "## 5. Synthèse", "", f"Stratégie de planification retenue : `{synthesis.chosen_strategy}` ({why}).", ""]
         lines += [
             f"- Exécution classique (plan fixe + 1 retry) : `{synthesis.classic.status}`",

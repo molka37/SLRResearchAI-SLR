@@ -168,6 +168,7 @@ def build_live_components(
     rerank: bool = True,
     max_llm_calls: int | None = None,
     feedback: bool = True,
+    compare_strategies: bool = False,
 ) -> SLRComponents:
     settings = settings or Settings()
     embeddings, retrieval = build_live_retrieval(dense_retrieval, rerank)
@@ -208,6 +209,7 @@ def build_live_components(
         repair_evidence=True,
         evidence_workers=LIVE_EVIDENCE_WORKERS,
         feedback_rounds=LIVE_FEEDBACK_ROUNDS if feedback else 0,
+        compare_strategies=compare_strategies,
         llm_budget=budget,
         # Humain dans la boucle du RAG : décisions mémorisées rejouées, cas douteux mis en file de validation.
         review_policy=ReviewPolicy.from_store(feedback_store()),

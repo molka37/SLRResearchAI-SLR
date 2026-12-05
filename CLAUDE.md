@@ -26,6 +26,7 @@ python run_slr.py --offline          # replays data/course_artifacts/, determini
 python run_slr.py --live --topic "..." [--interactive] [--no-cache] [--no-llm-judge] ...
 python run_slr.py --live --topic "..." --resume-from screening [--resume-dir runs/<run>]  # reprise (défaut : sur place)
 python run_slr.py --live --topic "..." --max-llm-calls 150 [--no-feedback]   # plafond d'appels LLM ; sans rétroaction
+python run_slr.py --live --topic "..." --compare-strategies   # synthèse : plans direct, CoT et ToT tous générés (+5 appels)
 python run_slr.py --live --topic "..." --no-picoc   # screening LLM sans les critères PICOC (comparaison avant/après)
 
 python scripts/run_query_planning.py --mock      # query generation only, zero LLM calls
@@ -117,7 +118,9 @@ from it, and monkeypatch names such as `build_query_plan` there).
   screen only NEW papers, and (evidence trigger) fetch them and run the RAG for the uncovered RQs only. Each
   trigger fires at most once; rounds are listed in the report (section 2) and kept in the checkpoint.
 - Synthesis works for any number of RQs (`synthesis.plan_and_execute.strategy_rq_order`, same order as TD07 for
-  RQ1–RQ3). The live quality judge is `slr_quality.build_claim_judge`: contested claims come back in a structured
+  RQ1–RQ3). Selection keeps the FIRST strategy with the best (coverage, consistency, completeness): live stops as
+  soon as a plan is optimal (`pipeline/stages/synthesis.compare_until_optimal`, CoT/ToT then never generated, same
+  executed plan; `--compare-strategies` restores the full TD07 comparison, offline keeps it). The live quality judge is `slr_quality.build_claim_judge`: contested claims come back in a structured
   field and become findings; repair routing reads findings only, never the feedback text.
 
 ### RAG (`rag/`, wired in `slr_pipeline.evidence_stage`)

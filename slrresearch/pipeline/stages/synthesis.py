@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from slrresearch.rag.agentic_rag_models import EvidenceFacet
 from slrresearch.synthesis.plan_and_execute import (
     compare_planning_strategies,
+    evaluate_plan,
     run_classic,
     run_with_replanning,
     strategy_rq_order,
 )
-from slrresearch.synthesis.planning_models import EvidenceItem, ExecutionResult, PlanCandidate, PlanStep
+from slrresearch.synthesis.planning_models import EvidenceItem, ExecutionResult, PlanCandidate, PlanMetrics, PlanStep
 
 
 def make_rule_based_planner(facets_by_rq: dict[str, list[EvidenceFacet]]):
@@ -86,17 +87,49 @@ def limitation_replanner(plan: PlanCandidate, failed_step: PlanStep, available_f
     return plan.model_copy(update={"steps": revised})
 
 
+STRATEGIES = ("direct", "cot", "tot")
+
+
+def is_optimal(metrics: PlanMetrics) -> bool:
+    """Plan valide au maximum des trois critères de sélection : aucune autre stratégie ne peut le dépasser."""
+    return metrics.valid and (metrics.rq_coverage, metrics.consistency, metrics.section_coverage) == (1.0, 1.0, 1.0)
+
+
+def compare_until_optimal(planner, objective: str, evidence, required: set[str]) -> list[dict]:
+    """Même comparaison que `compare_planning_strategies` (TD07), arrêtée dès qu'un plan est optimal.
+
+    La sélection garde la PREMIÈRE stratégie au meilleur triplet (couverture, cohérence, complétude) : une fois
+    (1, 1, 1) atteint, les stratégies suivantes ne peuvent plus être retenues. Elles ne sont donc pas générées
+    (en live : CoT 2 appels LLM + ToT 3 appels évités). Le plan exécuté est strictement le même.
+    """
+    allowed = {item.id for item in evidence}
+    comparisons = []
+    for strategy in STRATEGIES:
+        plan = planner(strategy, objective, evidence)
+        metrics = evaluate_plan(plan, allowed, required)
+        comparisons.append({"strategy": strategy, "plan": plan, "metrics": metrics})
+        if is_optimal(metrics):
+            break
+    return comparisons
+
+
 @dataclass
 class SynthesisOutcome:
     comparisons: list[dict]
     chosen_strategy: str
     classic: ExecutionResult
     adaptive: ExecutionResult
+    skipped_strategies: list[str] = field(default_factory=list)  # non générées : elles ne pouvaient plus être retenues
 
 
-def synthesis_stage(evidence, planner, replanner, objective: str, max_revisions: int | None = None) -> SynthesisOutcome:
+def synthesis_stage(evidence, planner, replanner, objective: str, max_revisions: int | None = None,
+                    compare_all: bool = True) -> SynthesisOutcome:
+    """`compare_all=False` : arrêt dès qu'une stratégie obtient un plan optimal (`compare_until_optimal`),
+    même plan exécuté, mêmes sections ; seules les stratégies qui ne pouvaient plus gagner ne sont pas générées."""
     required = {item.rq_id for item in evidence}
-    comparisons = compare_planning_strategies(planner, objective, evidence, required)
+    comparisons = (compare_planning_strategies(planner, objective, evidence, required) if compare_all
+                   else compare_until_optimal(planner, objective, evidence, required))
+    skipped = [s for s in STRATEGIES if s not in {c["strategy"] for c in comparisons}]
     valid = [c for c in comparisons if c["metrics"].valid]
     if not valid:
         raise ValueError("Aucun plan valide : " + "; ".join(e for c in comparisons for e in c["metrics"].errors))
@@ -107,4 +140,4 @@ def synthesis_stage(evidence, planner, replanner, objective: str, max_revisions:
     budget = 2 * len(plan.steps) + 2
     classic = run_classic(plan, evidence, required, max_retries=1, max_actions=budget)
     adaptive = run_with_replanning(plan, evidence, required, replanner, max_revisions=max_revisions, max_actions=budget)
-    return SynthesisOutcome(comparisons, best["strategy"], classic, adaptive)
+    return SynthesisOutcome(comparisons, best["strategy"], classic, adaptive, skipped)

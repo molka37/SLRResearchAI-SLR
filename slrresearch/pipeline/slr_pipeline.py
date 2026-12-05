@@ -197,6 +197,9 @@ class SLRComponents:
     evidence_workers: int = 1  # couples (RQ, étude) d'une même RQ traités en parallèle (live : 4, comme le screening)
     llm_budget: object | None = None  # core/budget.CallBudget partagé par les modèles ; None = illimité
     feedback_rounds: int = 0  # tours de recherche complémentaire autorisés (live : 2 = sélection + preuves)
+    # Synthèse : générer les trois stratégies de plan même quand la première est déjà optimale (comparaison TD07).
+    # Live : False, les plans qui ne peuvent plus être retenus ne coûtent plus 5 appels LLM sur 6.
+    compare_strategies: bool = True
 
 
 @dataclass
@@ -629,7 +632,8 @@ def run_synthesis(run: RunState, sc: StageContext) -> str | None:
         planner = resilient_planner(build_llm_planner(components.model), rule_planner, note_fallback)
     else:
         planner = rule_planner
-    synthesis = synthesis_stage(evid.items, planner, limitation_replanner, sc.config.objective)
+    synthesis = synthesis_stage(evid.items, planner, limitation_replanner, sc.config.objective,
+                                compare_all=components.compare_strategies)
     run.synthesis = synthesis
     run.log("TD07 plan-and-execute", synthesis.adaptive.status, strategy=synthesis.chosen_strategy,
             classic=synthesis.classic.status, revisions=synthesis.adaptive.revisions, planner_fallbacks=fallbacks)

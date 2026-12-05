@@ -55,6 +55,29 @@ Seul fichier du prof modifié : `plan_and_execute.py`, uniquement aux emplacemen
    Le contrat `EvidenceItem` a été déplacé dans `core/evidence.py` (réexporté par `planning_models.py`)
    pour que `quality/` ne dépende pas de `synthesis/`.
 
+### TD07 : stratégies de plan générées seulement si elles peuvent être retenues (05/12/2026)
+
+La sélection du TD07 garde la **première** stratégie au meilleur triplet (couverture des RQ, cohérence,
+complétude). Un plan valide de la chaîne atteint presque toujours (1, 1, 1) : `direct` est alors retenu et les
+plans CoT (2 appels LLM) et ToT (3 appels) ne servent qu'à une phrase du rapport. Dans tous les runs enregistrés,
+la stratégie retenue est `direct`.
+
+En live, `compare_until_optimal` (`pipeline/stages/synthesis.py`, le fichier du prof n'est pas modifié) arrête
+la comparaison dès qu'un plan est optimal. Le plan exécuté et les sections sont strictement les mêmes ; seules les
+stratégies qui ne pouvaient plus gagner ne sont pas générées. Si `direct` n'est pas optimal, CoT puis ToT sont
+générés comme avant. Le rapport le signale (« cot, tot non générés, ils ne pouvaient pas être retenus »).
+`--compare-strategies` rétablit la comparaison complète ; le mode hors ligne la garde.
+
+Mesures :
+- Sur les 45 preuves du run `20261205-155505-live`, l'exécution est identique (plan, sections, révisions,
+  exécution classique) : 1 plan généré au lieu de 3. C'est vrai aussi avec un plan LLM simulé (1 appel au lieu
+  de 6) et quand `direct` est sous-optimal (3 appels au lieu de 6, CoT retenu dans les deux versions ;
+  `tests/synthesis/test_strategy_early_stop.py`).
+- Temps : dans ce run, la synthèse a duré 205 s, dont 151 s pour CoT et ToT. Avec les 429 de Groq juste après
+  l'étape preuves, ces deux plans ont été rejetés et remplacés par le plan à règles. La synthèse se limite
+  désormais à l'appel `direct` (53 s dans ce run). C'est une estimation à partir des horodatages
+  d'`events.jsonl`, pas une mesure sur un nouveau run live.
+
 ### TD08 : contrôles ajoutés dans la chaîne
 
 `evaluate_rules` (code du TD) compare l'affirmation au champ `finding` de la preuve ; dans la chaîne,
