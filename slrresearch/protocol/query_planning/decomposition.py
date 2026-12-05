@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 
 from pydantic import BaseModel, Field, field_validator
@@ -153,6 +154,37 @@ def failed_generation(error: BaseException) -> str:
     return ""
 
 
+_MISSING_RQ_OPEN = re.compile(r'\]\s*,\s*"rq_id"')
+
+
+def _collapse_whitespace(value):
+    if isinstance(value, str):
+        return " ".join(value.split())
+    if isinstance(value, list):
+        return [_collapse_whitespace(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _collapse_whitespace(v) for k, v in value.items()}
+    return value
+
+
+def parse_decomposition(text: str) -> Decomposition:
+    """Lit la décomposition dans un texte de réponse. Tolère les caractères de contrôle dans les chaînes
+    (`strict=False`) : gpt-oss écrit parfois un retour à la ligne brut dans un label (« generative AI\\nmodels »,
+    run live du 2026-12-05), ce que le mode JSON de Groq refuse à chaque essai (température 0)."""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("Aucun objet JSON dans la réponse")
+    body = text[start : end + 1]
+    try:
+        payload = json.loads(body, strict=False)
+    except json.JSONDecodeError:
+        # Même run : à chaque essai, gpt-oss fermait la liste au lieu d'ouvrir la RQ suivante
+        # (`}]}],"rq_id":"RQ3"` au lieu de `}]},{"rq_id":"RQ3"`). Réparation tentée seulement en second recours,
+        # car `],"rq_id"` est valide si rq_id n'est pas la première clé de l'objet.
+        payload = json.loads(_MISSING_RQ_OPEN.sub(',{"rq_id"', body), strict=False)
+    return Decomposition.model_validate(_collapse_whitespace(payload))
+
+
 def _uses_json_mode(model) -> bool:
     """Vrai si le modèle (ou celui qu'il enrobe) est réglé en mode JSON, incompatible avec l'appel d'outil."""
     for candidate in (model, getattr(model, "model", None)):
@@ -179,11 +211,11 @@ def decompose_research_questions(model, topic: str, questions) -> tuple[list[RQC
     if decomposition is None:
         json_prompt = prompt + "\nReturn ONLY the JSON object, no text around it."
         for attempt in range(1, JSON_ATTEMPTS + 1):
+            text = ""
             try:
                 raw = model.invoke(json_prompt)
                 text = str(raw.content)
-                start, end = text.find("{"), text.rfind("}")
-                decomposition = Decomposition.model_validate(json.loads(text[start : end + 1]))
+                decomposition = parse_decomposition(text)
                 break
             except CallBudgetExceeded:
                 raise
@@ -192,10 +224,19 @@ def decompose_research_questions(model, topic: str, questions) -> tuple[list[RQC
                 if callable(forget):  # une réponse inexploitable ne doit pas être relue du cache au prochain essai
                     forget(json_prompt)
                 rejected = failed_generation(error)
-                if rejected:  # JSON refusé par Groq : la réponse entière va dans le log pour en voir la cause
-                    print(f"[query_planning] failed_generation ({len(rejected)} car.) : {rejected}", file=sys.stderr)
+                if text:  # réponse acceptée par Groq mais illisible pour nous : trace complète pour en voir la cause
+                    print(f"[query_planning] réponse illisible ({len(text)} car.) : {text}", file=sys.stderr)
+                if rejected:
+                    try:  # Groq refuse un retour à la ligne brut dans une chaîne ; le reste est souvent exploitable
+                        decomposition = parse_decomposition(rejected)
+                        print(f"[query_planning] réponse refusée par Groq récupérée ({len(rejected)} car.)",
+                              file=sys.stderr)
+                        break
+                    except Exception:  # noqa: BLE001 - vraiment inexploitable : on garde la trace complète
+                        print(f"[query_planning] failed_generation ({len(rejected)} car.) : {rejected}", file=sys.stderr)
                 if attempt == JSON_ATTEMPTS:
-                    detail = f"fin de la réponse refusée « …{rejected[-160:]} » ; " if rejected else ""
+                    unread = rejected or text
+                    detail = f"fin de la réponse inexploitable « …{unread[-160:]} » ; " if unread else ""
                     raise QueryPlanningError(f"Décomposition des RQ invalide : {detail}{error}") from error
                 print(f"[query_planning] réponse JSON inexploitable ({type(error).__name__}) : "
                       f"nouvel essai {attempt + 1}/{JSON_ATTEMPTS}", file=sys.stderr)

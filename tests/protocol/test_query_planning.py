@@ -181,6 +181,40 @@ def test_la_reponse_refusee_par_groq_apparait_en_tete_de_l_erreur(capsys):
     assert "CASSÉ" in capsys.readouterr().err
 
 
+def test_reponse_reelle_refusee_par_groq_recuperee_sans_nouvel_appel():
+    """Réponse gpt-oss enregistrée le 2026-12-05, refusée deux fois par Groq (json_validate_failed) : retours à
+    la ligne bruts dans les chaînes ET liste fermée avant RQ3. Elle doit donner un plan complet en un appel."""
+    recorded = json.loads((FIXTURE.parent / "pdm_groq_failed_generation.json").read_text(encoding="utf-8"))
+
+    class GroqError(Exception):
+        body = {"error": {"code": "json_validate_failed", "failed_generation": recorded["failed_generation"]}}
+
+    class Rejecting(MockModel):
+        model_kwargs = {"response_format": {"type": "json_object"}}
+
+        def invoke(self, prompt):
+            self.calls += 1
+            raise GroqError("Error code: 400 - json_validate_failed")
+
+    model = Rejecting()
+    questions = [NS(identifier=q["identifier"], question=q["question"]) for q in recorded["questions"]]
+    maps, notes = decompose_research_questions(model, recorded["topic"], questions)
+    assert model.calls == 1 and notes == []
+    assert [m.rq_id for m in maps] == ["RQ1", "RQ2", "RQ3"]
+    labels = [c.label for m in maps for c in m.concepts]
+    assert "generative AI models" in labels and not any("\n" in t for m in maps for c in m.concepts for t in c.terms)
+
+
+def test_reparation_de_liste_seulement_si_le_json_est_invalide():
+    from slrresearch.protocol.query_planning.decomposition import parse_decomposition
+
+    concept = '{"label":"generative AI","facet":"technology","role":"essential","terms":["generative AI"]}'
+    valid = '{"rqs":[{"concepts":[' + concept + '],"rq_id":"RQ1"}]}'  # rq_id après un tableau : JSON valide
+    assert parse_decomposition(valid).rqs[0].rq_id == "RQ1"
+    broken = '{"rqs":[{"rq_id":"RQ1","concepts":[' + concept + ']}],"rq_id":"RQ2","concepts":[' + concept + ']}]}'
+    assert [r.rq_id for r in parse_decomposition(broken).rqs] == ["RQ1", "RQ2"]
+
+
 def test_chaines_vides_intercalees_entre_les_rq_ignorees():
     """Forme réellement renvoyée par gpt-oss le 2026-12-04 : `rqs.1` et `rqs.3` étaient des chaînes vides."""
     rq = lambda i: {"rq_id": f"RQ{i}", "concepts": [  # noqa: E731
