@@ -92,6 +92,7 @@ class RunState:
     prisma: str | None = None
     halted_at: str | None = None
     resumed: dict | None = None  # {"stage": ..., "source": ...} quand le run reprend un run précédent
+    quota: dict | None = None  # quota LLM épuisé : {"stage", "resume_from", "message"} (reprise avec une autre clé)
     feedback: list[dict] = field(default_factory=list)  # tours de recherche complémentaire (stages/feedback.py)
     # Journal unique : chaque entrée de `stages` est aussi publiée (événement `stage_log` d'events.jsonl).
     on_log: Callable[[dict], None] | None = field(default=None, repr=False)
@@ -155,6 +156,17 @@ def resume_problem(source: Path, stage: str, topic: str, mode: str) -> str | Non
     absent = [name for s in upstream for name in STAGE_ARTIFACTS[s] if not (Path(source) / "artifacts" / name).exists()]
     if absent:
         return f"artefacts manquants dans le run source : {', '.join(absent)}"
+    return None
+
+
+def latest_resume_stage(source: Path, topic: str, mode: str) -> str | None:
+    """Étape reprenable la plus avancée de `source` (None : rien à reprendre, il faut tout relancer).
+
+    Sert après un arrêt en cours de route (quota LLM épuisé) : on reprend juste après la dernière étape terminée.
+    """
+    for stage in reversed(RESUMABLE_STAGES):
+        if resume_problem(source, stage, topic, mode) is None:
+            return stage
     return None
 
 

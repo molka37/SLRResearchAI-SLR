@@ -74,3 +74,30 @@ def test_le_modele_enrobe_reessaie_sur_429(monkeypatch):
 
     assert JsonFallbackModel(Model()).invoke("p").content == "réponse"
     assert calls["n"] == 3
+
+
+class RateLimitError(Exception):
+    """Même nom et même message que l'erreur Groq."""
+
+    status_code = 429
+
+
+def test_quota_du_jour_epuise_arrete_sans_reessayer():
+    from slrresearch.core.retry import QuotaExhausted
+
+    error = RateLimitError("Rate limit reached for model `openai/gpt-oss-20b` on tokens per day (TPD): "
+                           "Limit 200000, Used 198322. Please try again in 10m26.4s.")
+    fn, calls = flaky(5, error)
+    sleeps = []
+    with pytest.raises(QuotaExhausted) as raised:
+        call_with_retry(fn, sleep=sleeps.append)
+    assert calls["n"] == 1 and sleeps == []  # aucune attente inutile
+    assert "tokens per day" in raised.value.message
+    assert not isinstance(raised.value, Exception)  # traverse les `except Exception` d'isolation des étapes
+
+
+def test_quota_par_minute_reste_reessaye():
+    fn, calls = flaky(1, RateLimitError("Rate limit reached on tokens per minute (TPM): Limit 8000"))
+    sleeps = []
+    assert call_with_retry(fn, sleep=sleeps.append) == "ok"
+    assert calls["n"] == 2 and len(sleeps) == 1

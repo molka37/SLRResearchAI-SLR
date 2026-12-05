@@ -23,10 +23,13 @@ from pydantic import BaseModel
 
 from slrresearch.core.failures import FailureLog, error_text
 from slrresearch.core.picoc import Picoc
+from slrresearch.core.retry import QuotaExhausted
 from slrresearch.pipeline.checkpoint import (
     RunState,
+    STAGE_LABELS,
     STAGE_ORDER,
     discard_reusable_pages,
+    latest_resume_stage,
     prepare_resume,
     reusable_pages,
     save_checkpoint,
@@ -223,6 +226,7 @@ class SLRResult:
     questions: list = field(default_factory=list)
     included_ids: list[str] = field(default_factory=list)
     evidence: list[EvidenceItem] = field(default_factory=list)
+    quota: dict | None = None  # quota LLM épuisé : {"stage", "resume_from", "message"}
 
 
 def _write_json(path: Path, payload) -> None:
@@ -724,10 +728,23 @@ def run_slr(config: SLRConfig, components: SLRComponents) -> SLRResult:
                 emit("agent_done", agent=agent, summary=f"Repris du run précédent ({source.name})")
 
     halted = None
-    for stage in STAGE_ORDER[start:]:
-        if (halted := STAGE_RUNNERS[stage](run, sc)) is not None:
-            break
+    stage = STAGE_ORDER[start]
+    try:
+        for stage in STAGE_ORDER[start:]:
+            if (halted := STAGE_RUNNERS[stage](run, sc)) is not None:
+                break
+    except QuotaExhausted as exc:
+        # Quota journalier du LLM épuisé : arrêt propre. Les étapes terminées restent dans le point de reprise ;
+        # on relance avec une autre clé à partir de `resume_from` (les réponses déjà obtenues sont en cache).
+        resume_from = latest_resume_stage(config.workdir, config.topic, components.mode)
+        run.quota = {"stage": stage, "resume_from": resume_from, "message": exc.message}
+        halted = QUOTA_HALT
+        run.log(QUOTA_HALT, "halted", stage=STAGE_LABELS[stage], resume_from=resume_from)
+        emit("quota_exhausted", stage=stage, resume_from=resume_from, message=exc.message)
     return _finish(run, config, components, artifacts, emit, halted)
+
+
+QUOTA_HALT = "Quota LLM épuisé"
 
 
 def _finish(run: RunState, config: SLRConfig, components: SLRComponents, artifacts: Path, emit: Emit,
@@ -742,6 +759,7 @@ def _finish(run: RunState, config: SLRConfig, components: SLRComponents, artifac
     emit("run_done", halted_at=halted_at, flow=run.flow)  # bilan chiffré final dans le journal d'événements
     _write_json(artifacts / "slr_run.json", {
         "topic": config.topic, "mode": components.mode, "halted_at": halted_at, "flow": run.flow, "stages": run.stages,
+        "quota": run.quota,
         "provenance": {
             "run_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "llm": getattr(components.model, "model", None) or getattr(components.model, "model_name", None) or type(components.model).__name__,
@@ -756,5 +774,5 @@ def _finish(run: RunState, config: SLRConfig, components: SLRComponents, artifac
     return SLRResult(
         status="halted" if halted_at else "completed",
         halted_at=halted_at, flow=run.flow, stages=run.stages, report_path=report_path, report=report,
-        questions=run.questions, included_ids=run.included_ids, evidence=evidence,
+        questions=run.questions, included_ids=run.included_ids, evidence=evidence, quota=run.quota,
     )

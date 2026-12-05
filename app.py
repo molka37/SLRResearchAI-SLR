@@ -100,7 +100,8 @@ def cached_readiness(api_key: str):
 
 
 def effective_key() -> str:
-    return (st.session_state.get("api_key") or Settings().groq_api_key or "").strip()
+    # La clé saisie après un quota épuisé prime : les relances suivantes de la session l'utilisent aussi.
+    return (st.session_state.get("quota_key") or st.session_state.get("api_key") or Settings().groq_api_key or "").strip()
 
 
 @st.dialog("Fiche de l'article", width="large")
@@ -324,7 +325,8 @@ def results_header(run: rs.RunData) -> None:
     if prov.get("run_at"):
         chips.append((prov["run_at"].replace("T", " ")[:16] + " UTC", ""))
     if run.meta.get("parent"):
-        chips.append(("Relancée avec validation humaine", "warn"))
+        chips.append(("Reprise avec une nouvelle clé" if run.meta.get("reason") == "quota"
+                      else "Relancée avec validation humaine", "warn"))
         if stage := run.meta.get("resume_from"):
             chips.append((f"Reprise à l'étape {rs.STAGE_LABELS.get(stage, stage)}", ""))
     hero("Revue de littérature", run.topic, chips=chips)
@@ -333,7 +335,9 @@ def results_header(run: rs.RunData) -> None:
 def banners(run: rs.RunData) -> None:
     if flash := st.session_state.pop("_flash", None):
         st.success(flash, icon="✅")
-    if run.halted_at:
+    if run.quota:
+        quota_banner(run)
+    elif run.halted_at:
         st.warning(f"L'analyse s'est arrêtée à l'étape « {vw.STAGE_LABELS.get(run.halted_at, run.halted_at)} » : les étapes suivantes n'ont pas été exécutées.", icon="⛔")
     pending = run.flow.get("pending_human", 0)
     if pending:
@@ -461,6 +465,31 @@ def tab_screening(run: rs.RunData) -> None:
                 st.caption(f"Pourquoi l'arbitrage : {d['escalation_reason']}")
             st.markdown(f"**Décision finale : {d.get('final_decision') or 'en attente'}** ({d.get('decided_by')})")
     arbitration(run)
+
+
+def quota_banner(run: rs.RunData) -> None:
+    """Quota Groq du jour épuisé : arrêt propre, reprise avec une autre clé là où l'analyse s'est arrêtée."""
+    quota = run.quota
+    stage = quota.get("resume_from")
+    where = (f"Elle reprendra à l'étape « {rs.STAGE_LABELS.get(stage, stage)} » : ce qui précède est conservé."
+             if stage else "Elle sera relancée depuis le début ; les réponses déjà obtenues sont relues du cache.")
+    st.error("**Quota Groq épuisé pour aujourd'hui.** L'analyse s'est arrêtée proprement (rien n'est corrompu). "
+             f"Saisissez une autre clé API Groq pour poursuivre. {where}", icon="🔑")
+    with st.expander("Détail renvoyé par Groq"):
+        st.code(quota.get("message", ""), language=None)
+    c1, c2 = st.columns([3, 1])
+    key = c1.text_input("Nouvelle clé API Groq", type="password", placeholder="gsk_…", key=f"quota_key_input_{run.path.name}",
+                        label_visibility="collapsed", help="Utilisée uniquement pour cette session, jamais enregistrée sur disque.")
+    if c2.button("Poursuivre avec cette clé", type="primary", disabled=not key.strip(), key=f"quota_resume_{run.path.name}"):
+        st.session_state["quota_key"] = key.strip()
+        options = run.meta.get("options", {})
+        start(dict(
+            mode=run.mode, topic=run.topic, human_decisions=run.human_decisions, parent=run.path.name, resume_from=stage,
+            reason="quota", include_terms=options.get("include_terms"), exclude_terms=options.get("exclude_terms"),
+            llm_screening=options.get("llm_screening", True), llm_planner=options.get("llm_planner", True),
+            llm_judge=options.get("llm_judge", True), derive_concepts=options.get("derive_concepts", True),
+            use_cache=options.get("use_cache", True), api_key=key.strip(),
+        ))
 
 
 def relaunch(run: rs.RunData) -> None:

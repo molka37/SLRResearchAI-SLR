@@ -6,8 +6,13 @@
 """
 
 import argparse
+import getpass
 import shutil
+import sys
+from dataclasses import replace
 from pathlib import Path
+
+from slrresearch.core.config import Settings
 
 from slrresearch.pipeline.slr_components import build_live_components, build_offline_components
 from slrresearch.pipeline.checkpoint import RESUMABLE_STAGES, ResumeError
@@ -50,23 +55,40 @@ def parse_args():
     return parser.parse_args()
 
 
+def build_components(args, settings: Settings | None = None):
+    if args.offline:
+        return build_offline_components(ROOT / "data" / "course_artifacts")
+    return build_live_components(
+        settings,
+        interactive=args.interactive,
+        llm_screening=not args.no_llm_screening,
+        llm_planner=not args.no_llm_planner,
+        derive_concepts=not args.course_queries,
+        llm_judge=not args.no_llm_judge,
+        cache_dir=None if args.no_cache else args.cache_dir,
+        dense_retrieval=not args.no_dense,
+        rerank=not args.no_rerank,
+        max_llm_calls=args.max_llm_calls,
+        feedback=not args.no_feedback,
+    )
+
+
+def ask_new_key(quota: dict) -> str:
+    """Quota du jour épuisé : propose de poursuivre avec une autre clé Groq (saisie masquée, jamais écrite sur disque)."""
+    where = quota.get("resume_from")
+    print()
+    print("Quota Groq épuisé pour aujourd'hui : l'analyse s'est arrêtée proprement, rien n'est corrompu.")
+    print(f"Détail : {quota.get('message', '')[:200]}")
+    print(f"Avec une nouvelle clé, l'analyse reprendra à l'étape « {where} »." if where
+          else "Avec une nouvelle clé, l'analyse sera relancée depuis le début (réponses déjà obtenues relues du cache).")
+    if not sys.stdin.isatty():
+        return ""
+    return getpass.getpass("Nouvelle clé API Groq (Entrée pour arrêter) : ").strip()
+
+
 def main():
     args = parse_args()
-    if args.offline:
-        components = build_offline_components(ROOT / "data" / "course_artifacts")
-    else:
-        components = build_live_components(
-            interactive=args.interactive,
-            llm_screening=not args.no_llm_screening,
-            llm_planner=not args.no_llm_planner,
-            derive_concepts=not args.course_queries,
-            llm_judge=not args.no_llm_judge,
-            cache_dir=None if args.no_cache else args.cache_dir,
-            dense_retrieval=not args.no_dense,
-            rerank=not args.no_rerank,
-            max_llm_calls=args.max_llm_calls,
-            feedback=not args.no_feedback,
-        )
+    components = build_components(args)
     kwargs = {}
     if args.include_terms is not None:
         kwargs["include_terms"] = set(args.include_terms)
@@ -81,10 +103,19 @@ def main():
     in_place = args.resume_from and (args.resume_dir is None or args.resume_dir.resolve() == args.workdir.resolve())
     if args.workdir.exists() and not in_place:  # une reprise sur place garde l'amont du run
         shutil.rmtree(args.workdir)
-    try:
-        result = run_slr(SLRConfig(topic=args.topic, workdir=args.workdir, **kwargs), components)
-    except ResumeError as exc:
-        raise SystemExit(str(exc)) from None
+    while True:
+        try:
+            result = run_slr(SLRConfig(topic=args.topic, workdir=args.workdir, **kwargs), components)
+        except ResumeError as exc:
+            raise SystemExit(str(exc)) from None
+        if result.quota is None or not (key := ask_new_key(result.quota)):
+            break
+        # Même run, autre clé : reprise sur place après la dernière étape terminée (ou depuis le début).
+        components = build_components(args, replace(Settings(), groq_api_key=key))
+        stage = result.quota.get("resume_from")
+        kwargs.update(resume_from=stage, resume_dir=None)
+        if stage is None:
+            shutil.rmtree(args.workdir, ignore_errors=True)
 
     print(f"Statut : {result.status}" + (f" (arrêt : {result.halted_at})" if result.halted_at else ""))
     for stage in result.stages:
@@ -100,6 +131,9 @@ def main():
     cache = getattr(components.model, "cache", None)
     if cache is not None:
         print(f"Cache LLM : {cache.summary()}")
+    if result.quota is not None:
+        print("Quota Groq épuisé : relancez avec une autre clé (GROQ_API_KEY) et "
+              + (f"--resume-from {result.quota['resume_from']}" if result.quota.get("resume_from") else "le même sujet"))
 
 
 if __name__ == "__main__":

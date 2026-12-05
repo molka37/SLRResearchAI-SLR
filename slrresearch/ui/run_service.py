@@ -87,6 +87,11 @@ class RunData:
         return "halted" if self.halted_at else "completed"
 
     @property
+    def quota(self) -> dict | None:
+        """Quota LLM épuisé pendant ce run : {"stage", "resume_from", "message"} ; None sinon."""
+        return self.run.get("quota") or None
+
+    @property
     def flow(self) -> dict:
         return self.run.get("flow", {})
 
@@ -200,6 +205,7 @@ def execute_run(
     parent: str | None = None,
     resume_from: str | None = None,
     api_key: str | None = None,
+    reason: str | None = None,
 ) -> Path:
     """Lance le pipeline dans `workdir`. `human_decisions` : {paper_id: (décision, justification)}.
 
@@ -255,6 +261,7 @@ def execute_run(
         "started_at": datetime.fromtimestamp(started).isoformat(timespec="seconds"),
         "duration_s": round(time.time() - started, 1),
         "parent": parent,
+        "reason": reason,  # "quota" : reprise avec une autre clé après un quota épuisé ; sinon décisions humaines
         "resume_from": resume_from,
         "resume_fallback": resume_fallback,
         "options": {

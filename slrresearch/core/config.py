@@ -21,9 +21,16 @@ def build_model(settings: Settings):
         raise ValueError("GROQ_API_KEY manquante : renseignez-la dans .env ou dans l'interface")
     from langchain_groq import ChatGroq
 
-    return ChatGroq(model=settings.groq_model, api_key=settings.groq_api_key, temperature=0)
+    model = ChatGroq(model=settings.groq_model, api_key=settings.groq_api_key, temperature=0)
+    if "gpt-oss" in settings.groq_model:
+        # Les tokens de raisonnement comptent dans le quota tokens/minute de Groq : raisonnement court et sortie
+        # bornée (nos réponses sont de petits JSON) pour éviter les 429 en chaîne.
+        model.reasoning_effort = "low"
+        model.max_tokens = DEFAULT_MAX_TOKENS
+    return model
 
 
+DEFAULT_MAX_TOKENS = 2048
 PLANNING_MAX_TOKENS = 8192
 
 

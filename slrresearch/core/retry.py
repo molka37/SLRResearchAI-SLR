@@ -33,6 +33,31 @@ def is_transient(exc: BaseException) -> bool:
     return type(exc).__name__ in _TRANSIENT_NAMES
 
 
+# Quota journalier Groq (tokens ou requêtes par jour) : réessayer dans la minute est inutile (« try again in 10m »).
+_DAILY_QUOTA_MARKERS = ("tokens per day", "requests per day", "(tpd)", "(rpd)")
+
+
+class QuotaExhausted(BaseException):
+    """Quota journalier du fournisseur LLM épuisé : le run doit s'arrêter proprement, pas continuer en mode dégradé.
+
+    Hérite de `BaseException` (comme `KeyboardInterrupt`) : les `except Exception` qui isolent les échecs d'un
+    couple (RQ, étude), d'un juge ou d'un repli ne l'absorbent pas ; `run_slr` l'attrape, enregistre l'étape
+    où reprendre et termine le run. On relance ensuite avec une autre clé (`resume_from`).
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def is_daily_quota(exc: BaseException) -> bool:
+    """Vrai pour une 429 due au quota du JOUR (le quota par minute, lui, se réessaie)."""
+    if _status_code(exc) != 429 and type(exc).__name__ != "RateLimitError":
+        return False
+    text = str(exc).casefold()
+    return any(marker in text for marker in _DAILY_QUOTA_MARKERS)
+
+
 def _retry_after(exc: BaseException) -> float | None:
     headers = getattr(getattr(exc, "response", None), "headers", None)
     try:
@@ -54,6 +79,8 @@ def call_with_retry(
         try:
             return fn()
         except Exception as exc:  # noqa: BLE001 - on re-lève tout ce qui n'est pas transitoire
+            if is_daily_quota(exc):
+                raise QuotaExhausted(str(exc)[:400]) from exc
             if not is_transient(exc) or attempt == max_attempts:
                 raise
             delay = _retry_after(exc)

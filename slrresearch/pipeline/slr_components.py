@@ -132,10 +132,11 @@ LIVE_MMR_LAMBDA = 0.7
 LIVE_CHUNK_SIZE = 2000
 # 5 candidats notés : même résultat que 8 ou 12, moins de paires (51 contre 69 en cache froid) ; 3 perd les sondes.
 LIVE_RERANK_POOL = 5
-# Couples (RQ, étude) d'une même RQ extraits en parallèle (appels LLM concurrents, comme le screening).
-LIVE_EVIDENCE_WORKERS = 4
-# Rétroaction vers la recherche : au plus un tour après la sélection et un après les preuves (stages/feedback.py).
-LIVE_FEEDBACK_ROUNDS = 2
+# Couples (RQ, étude) d'une même RQ extraits en parallèle. 2 et non 4 : avec le quota de tokens/minute du
+# palier gratuit Groq, 4 appels concurrents provoquaient surtout des 429 et des attentes de 10 à 30 s.
+LIVE_EVIDENCE_WORKERS = 2
+# Rétroaction vers la recherche : un seul tour (le premier déclencheur atteint), pour tenir une démo de 10 min.
+LIVE_FEEDBACK_ROUNDS = 1
 EMBEDDINGS_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "embeddings"
 
 
