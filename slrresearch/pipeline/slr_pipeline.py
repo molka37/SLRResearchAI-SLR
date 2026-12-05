@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import re
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -137,6 +139,7 @@ from slrresearch.pipeline.stages.evidence import (  # noqa: F401 - réexport (te
     grounded_extractor,
     hybrid_decider,
     make_evidence_repairer,
+    prewarm_dense_cache,
     rag_payload,
     renumber_facets,
     rq_retrieval_queries,
@@ -453,13 +456,37 @@ def reusing_fetcher(fetcher: Fetcher, pages: dict[str, list[str]], reused: list[
     return fetch
 
 
+def prewarming_fetcher(fetcher: Fetcher, components: "SLRComponents", pool) -> Fetcher:
+    """Chaque texte intégral obtenu est encodé en arrière-plan (cache de vecteurs du RAG) pendant que le
+    téléchargement suivant attend le réseau. Un échec du préchauffage est ignoré : les preuves encoderont alors
+    elles-mêmes, avec le même résultat."""
+    def fetch(paper: ArtifactPaper):
+        pages = fetcher(paper)
+        if pages:
+            pool.submit(_prewarm_quietly, components, paper.id, pages)
+        return pages
+    return fetch
+
+
+def _prewarm_quietly(components: "SLRComponents", paper_id: str, pages: list[str]) -> None:
+    try:
+        prewarm_dense_cache(components.embeddings, components.retrieval, paper_id, pages,
+                            components.chunk_size, components.chunk_overlap)
+    except Exception as exc:  # noqa: BLE001 - optimisation seulement : jamais bloquante
+        print(f"[documents] préchauffage des vecteurs de {paper_id} ignoré : {error_text(exc)}", file=sys.stderr)
+
+
 def run_documents(run: RunState, sc: StageContext) -> str | None:
     emit = sc.emit
     emit("agent_start", agent="documents", detail=f"Récupération de {len(run.included_ids)} textes intégraux")
     by_id = run.papers_by_id
     reused: list[str] = []
     fetcher = reusing_fetcher(sc.components.fetcher, run.reusable_pages, reused) if run.reusable_pages else sc.components.fetcher
-    manifest, pages = documents_stage([by_id[i] for i in run.included_ids], fetcher, fixture=sc.components.fixture)
+    # Un seul thread : l'encodage passe de toute façon par le verrou d'inférence commun. Fermé (attendu) avant
+    # les preuves, qui sinon encoderaient une seconde fois un document en cours de préchauffage.
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="prewarm") as pool:
+        manifest, pages = documents_stage([by_id[i] for i in run.included_ids],
+                                          prewarming_fetcher(fetcher, sc.components, pool), fixture=sc.components.fixture)
     _write_json(sc.artifacts / "document_manifest.json", manifest)
     _write_json(sc.artifacts / "extracted_pages.json", pages)
     discard_reusable_pages(sc.artifacts)

@@ -42,6 +42,7 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 20. 2e phrase réservée aux résultats/conclusions ; citations auteur-année qui rapportent un autre travail écartées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.9 | 0.8 | 1.0 | 1.0 | 0.95 | 0.9 | 1.0 | 1.0 |
 | 21. Phrase déjà retenue pour une autre RQ : masquée et redemandée une fois, sinon couple sans preuve (`928e4a7`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.9 | 0.8 | 1.0 | 1.0 | 0.95 | 0.9 | 1.0 | 1.0 |
 | 22. Phrase déjà retenue : masquée et redemandée une fois, phrase partagée gardée en dernier recours (version retenue) (`928e4a7`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.9 | 0.8 | 1.0 | 1.0 | 0.95 | 0.9 | 1.0 | 1.0 |
+| 23. Temps du RAG : verrou d'inférence commun, tous les cœurs, phrases dédoublonnées, pas de reranking à 1 candidat (résultats identiques) (`f5bcb5b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.9 | 0.8 | 1.0 | 1.0 | 0.95 | 0.9 | 1.0 | 1.0 |
 
 | Mesure | Sondes : temps FR (s) | Réponse au rang 1 (FR) | Réponse au rang 1 (EN) | Réponse dans le top 3 (FR) | Réponse dans le top 3 (EN) | MRR des chunks (FR) | MRR des chunks (EN) | Temps du banc EN (s) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -72,6 +73,7 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 20. 2e phrase réservée aux résultats/conclusions ; citations auteur-année qui rapportent un autre travail écartées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 2.2 | 0.889 | 0.889 | 1.0 | 1.0 | 0.926 | 0.944 | 1.2 |
 | 21. Phrase déjà retenue pour une autre RQ : masquée et redemandée une fois, sinon couple sans preuve (`928e4a7`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 2.2 | 0.889 | 0.889 | 1.0 | 1.0 | 0.926 | 0.944 | 1.2 |
 | 22. Phrase déjà retenue : masquée et redemandée une fois, phrase partagée gardée en dernier recours (version retenue) (`928e4a7`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 2.2 | 0.889 | 0.889 | 1.0 | 1.0 | 0.926 | 0.944 | 1.2 |
+| 23. Temps du RAG : verrou d'inférence commun, tous les cœurs, phrases dédoublonnées, pas de reranking à 1 candidat (résultats identiques) (`f5bcb5b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 2.3 | 0.889 | 0.889 | 1.0 | 1.0 | 0.926 | 0.944 | 1.3 |
 
 | Mesure | Paires rerankées, preuves RQ (FR) | Temps reranker, preuves RQ (FR, s) | Temps reranker, sondes (FR, s) | Contexte moyen (EN, car.) | Réponses entières dans un chunk | Réponses proposables au LLM | Citation presque exacte → relecture | Citation d'un autre article → rejet |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -102,6 +104,7 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 20. 2e phrase réservée aux résultats/conclusions ; citations auteur-année qui rapportent un autre travail écartées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0 | 0.0 | 0.0 | 3142 | 1.0 | 1.0 | 1.0 | 1.0 |
 | 21. Phrase déjà retenue pour une autre RQ : masquée et redemandée une fois, sinon couple sans preuve (`928e4a7`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0 | 0.0 | 0.0 | 3038 | 1.0 | 1.0 | 1.0 | 1.0 |
 | 22. Phrase déjà retenue : masquée et redemandée une fois, phrase partagée gardée en dernier recours (version retenue) (`928e4a7`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0 | 0.0 | 0.0 | 3038 | 1.0 | 1.0 | 1.0 | 1.0 |
+| 23. Temps du RAG : verrou d'inférence commun, tous les cœurs, phrases dédoublonnées, pas de reranking à 1 candidat (résultats identiques) (`f5bcb5b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0 | 0.3 | 0.1 | 3038 | 1.0 | 1.0 | 1.0 | 1.0 |
 
 | Mesure | Couples trouvés (FR) | Couples trouvés (EN) | Couples texte intégral (FR) | Couples texte intégral (EN) | MRR (FR) | MRR (EN) | Réponses dans le contexte (FR) | Réponses dans le contexte (EN) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -132,6 +135,7 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 20. 2e phrase réservée aux résultats/conclusions ; citations auteur-année qui rapportent un autre travail écartées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.291 | 0.295 | 0.833 | 0.889 |
 | 21. Phrase déjà retenue pour une autre RQ : masquée et redemandée une fois, sinon couple sans preuve (`928e4a7`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.291 | 0.295 | 0.789 | 0.842 |
 | 22. Phrase déjà retenue : masquée et redemandée une fois, phrase partagée gardée en dernier recours (version retenue) (`928e4a7`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.291 | 0.295 | 0.789 | 0.842 |
+| 23. Temps du RAG : verrou d'inférence commun, tous les cœurs, phrases dédoublonnées, pas de reranking à 1 candidat (résultats identiques) (`f5bcb5b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 1.0 | 1.0 | 1.0 | 1.0 | 0.291 | 0.295 | 0.789 | 0.842 |
 
 | Mesure | Précision du contexte@k (FR) | Précision du contexte@k (EN) | Précision du contexte@k, textes intégraux (FR) | Précision du contexte@k, textes intégraux (EN) | Passages par contexte (EN) | Passages par contexte, textes intégraux (EN) | Preuves oracle (EN) | Phrases réutilisées entre RQ (EN) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -162,6 +166,7 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 20. 2e phrase réservée aux résultats/conclusions ; citations auteur-année qui rapportent un autre travail écartées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.733 | 0.786 | 0.5 | 0.571 | 1.889 | 3.5 | 12 | 1 |
 | 21. Phrase déjà retenue pour une autre RQ : masquée et redemandée une fois, sinon couple sans preuve (`928e4a7`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.688 | 0.733 | 0.5 | 0.571 | 1.842 | 3.5 | 11 | 0 |
 | 22. Phrase déjà retenue : masquée et redemandée une fois, phrase partagée gardée en dernier recours (version retenue) (`928e4a7`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.688 | 0.733 | 0.5 | 0.571 | 1.842 | 3.5 | 12 | 1 |
+| 23. Temps du RAG : verrou d'inférence commun, tous les cœurs, phrases dédoublonnées, pas de reranking à 1 candidat (résultats identiques) (`f5bcb5b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 0.688 | 0.733 | 0.5 | 0.571 | 1.842 | 3.5 | 12 | 1 |
 
 | Mesure | Contexte moyen, car. (EN) | Budget épuisé (EN) | Réparation quality→rag réussie (FR) | Réparation quality→rag réussie (EN) |
 |---|---:|---:|---:|---:|
@@ -192,6 +197,7 @@ Banc : `data/rag_benchmark/benchmark.json` (2 textes intégraux + 4 résumés r�
 | 20. 2e phrase réservée aux résultats/conclusions ; citations auteur-année qui rapportent un autre travail écartées (`0926009`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3142 | 0.833 | 1.0 | 1.0 |
 | 21. Phrase déjà retenue pour une autre RQ : masquée et redemandée une fois, sinon couple sans preuve (`928e4a7`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3038 | 0.833 | 1.0 | 1.0 |
 | 22. Phrase déjà retenue : masquée et redemandée une fois, phrase partagée gardée en dernier recours (version retenue) (`928e4a7`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3038 | 0.833 | 1.0 | 1.0 |
+| 23. Temps du RAG : verrou d'inférence commun, tous les cœurs, phrases dédoublonnées, pas de reranking à 1 candidat (résultats identiques) (`f5bcb5b`, paraphrase-multilingual-mpnet-base-v2 · hybride+rerank@5+mmr0.7+sections×0.25 · mémoire 6 · chunks 2000) | 3038 | 0.833 | 1.0 | 1.0 |
 
 ## Preuves réelles : précision, rappel et abstentions (rejeux avec le LLM)
 

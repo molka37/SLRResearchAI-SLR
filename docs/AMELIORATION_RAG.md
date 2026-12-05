@@ -426,3 +426,68 @@ Lecture :
 
 Limites communes : 9 couples annotés (un couple pèse 0,11), un seul sujet, une seule annotatrice ; aucun écart
 n'est significatif. Piste restante : valider ces preuves par un humain (`human_valid`).
+
+# Temps d'exécution du RAG (05/12/2026)
+
+Question posée : une base vectorielle réduirait-elle le temps de l'étape preuves ? **Non.** La recherche se
+fait document par document (13 chunks en moyenne, 51 au plus) : comparer quelques dizaines de vecteurs prend
+des microsecondes. Le temps part dans les deux modèles locaux sur CPU, que la base ne changerait pas.
+
+## Diagnostic (`scripts/profile_rag.py`, sans appel Groq)
+
+Le script rejoue l'étape preuves d'un run live avec les composants live. Les réponses LLM viennent uniquement
+du cache disque (tout appel absent du cache est refusé). Le rejeu est fidèle : mêmes 45 preuves que le run.
+
+Run `20261205-155505-live` (39 couples, 4 textes intégraux + 9 résumés ; étape preuves : 409 s dans le run) :
+
+| Mesure | Temps |
+|---|---|
+| Caches de vecteurs et de reranking chauds | 3,8 s |
+| Caches froids (corpus neuf) | **340 s**, presque tout dans les modèles locaux |
+| Reranker `bge-reranker-v2-m3` seul | ~1,75 s par paire (chunk de 2 000 caractères) ; 119 paires distinctes |
+| Encodeur `paraphrase-multilingual-mpnet` seul | ~17 phrases/s ; 1 594 phrases demandées pour 1 404 distinctes |
+
+Donc environ 340 s sur 409 s viennent du CPU local, et non de Groq. Quatre causes, toutes corrigibles sans
+changer les résultats :
+
+1. Encodeur et reranker avaient chacun leur verrou. Avec 2 couples en parallèle, ils tournaient en même temps
+   et se disputaient les cœurs : c'était plus lent qu'en séquentiel.
+2. PyTorch n'utilisait que 4 threads sur 8. Avec 8 threads : reranker 1,4× plus rapide, encodeur 1,25×, pour
+   des sorties identiques à 1e-6 près.
+3. Les chunks se chevauchent : une même phrase était encodée deux fois dans un même appel.
+4. Un résumé seul ne fait qu'un chunk, et il passait quand même par le reranker (54 appels sur 78), alors qu'il
+   n'y a rien à reclasser.
+
+## Changements
+
+- `core/embeddings.INFERENCE_LOCK` : un seul verrou d'inférence pour l'encodeur et le reranker, et
+  `use_all_cores()` (tous les threads logiques ; `SLR_TORCH_THREADS` pour forcer une valeur).
+- `unique_missing` : chaque texte (ou paire) absent du cache n'est calculé qu'une fois par appel.
+- `configured_retrieve` : pas de reranking quand il n'y a qu'un seul candidat.
+- Préchauffage : pendant les téléchargements de l'étape documents (réseau, CPU libre), chaque texte intégral
+  obtenu est encodé en arrière-plan (`prewarm_dense_cache`, `slr_pipeline.prewarming_fetcher`). Il encode
+  exactement les phrases que la recherche dense demandera (`chunk_sentence_groups`, partagé), et l'étape
+  documents attend la fin du préchauffage avant les preuves.
+
+Écarté : la quantification int8. Elle rend le reranker 2,4× plus rapide, mais elle change l'ordre des
+candidats (scores 0,31 → 0,09) : les performances ne seraient plus garanties.
+
+## Effet mesuré (caches froids, même run, 0 appel Groq)
+
+| Version | Étape preuves | Préchauffage (pendant les téléchargements) | Preuves | Sélection des passages |
+|---|---|---|---|---|
+| Avant | 340 s | — | 45, identiques au run | référence |
+| Verrou commun + cœurs + dédoublonnage + 1 candidat | 259 s (−24 %) | — | identiques | identique |
+| + préchauffage | **143 s (−58 %)** | 78 s | identiques | identique |
+
+« Identique » veut dire mêmes empreintes des preuves (`bd89b4e2ba1e974b`) et des passages sélectionnés
+(`ccdf4aa80a4017dd`). Le banc à oracle (`docs/RAG_METRIQUES.md`, étape 23) donne aussi les mêmes métriques de
+qualité qu'à l'étape 22 (hit@1/3, MRR, précision du contexte, sondes, FR et EN) : seuls les temps changent.
+
+Limites :
+- Le préchauffage ne masque l'encodage que si les téléchargements durent au moins autant (66 s dans ce run,
+  contre 78 s d'encodage) : quelques secondes peuvent s'ajouter à l'étape documents.
+- Les textes obtenus par la rétroaction ne sont pas préchauffés.
+- Le reranker reste le premier poste de temps (~1,25 s par paire avec 8 threads). Le réduire sans changer les
+  scores demanderait un autre moteur d'exécution (ONNX Runtime en fp32, dépendance non installée), à mesurer de
+  la même façon.

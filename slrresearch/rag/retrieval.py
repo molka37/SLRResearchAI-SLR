@@ -206,6 +206,14 @@ def _cosine(left: list[float], right: list[float]) -> float:
     return dot / norm if norm else 0.0
 
 
+def chunk_sentence_groups(chunks: list) -> list[list[str]]:
+    """Phrases de chaque chunk telles que le modèle dense les encode (max-sim). Partagé avec le préchauffage
+    du cache (`prewarm_dense_cache`) : mêmes textes, donc mêmes clés de cache."""
+    from slrresearch.rag.sentence_extractor import split_sentences
+
+    return [split_sentences(chunk.text) or [chunk.text] for chunk in chunks]
+
+
 def dense_rankings(chunks: list, queries: list[str], embeddings,
                    sentence_level: bool = True) -> tuple[list[list[int]], list[list[float]]]:
     """Classement dense pour chaque requête, et vecteurs des chunks (réutilisés par la MMR).
@@ -214,10 +222,8 @@ def dense_rankings(chunks: list, queries: list[str], embeddings,
     (max-sim). Un modèle de phrases comme paraphrase-multilingual-mpnet tronque à 128 tokens : un chunk de
     ~250 tokens encodé d'un bloc n'était lu qu'à moitié. Le vecteur du chunk (MMR) est la moyenne de ses phrases.
     """
-    from slrresearch.rag.sentence_extractor import split_sentences
-
     if sentence_level:
-        sentences = [split_sentences(chunk.text) or [chunk.text] for chunk in chunks]
+        sentences = chunk_sentence_groups(chunks)
         flat = [s for group in sentences for s in group]
         encoded = embeddings.embed_documents(flat)
         groups, start = [], 0
@@ -282,7 +288,8 @@ def configured_retrieve(chunks: list, queries: list[str], k: int, *, embeddings,
     order = sorted(fused, key=lambda i: (-fused[i], i))
     if not order:
         return []
-    if config.reranker is not None:
+    if config.reranker is not None and len(order) > 1:
+        # Un seul candidat (résumé seul : 1 chunk) : rien à reclasser, le score normalisé vaut 1 dans les deux cas.
         # Jamais plus de `rerank_pool` paires, même si l'appelant demande plus de résultats (k = tout le
         # document dans le banc) : les suivants gardent l'ordre de la fusion, sous les candidats rerankés.
         pool = order[: config.rerank_pool]

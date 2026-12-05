@@ -20,7 +20,7 @@ from slrresearch.rag.chunking import chunk_sentences, section_weights
 from slrresearch.rag.rag_artifacts import SourceDocument
 from slrresearch.rag.rag_models import ProposedEvidence
 from slrresearch.rag.rag_pipeline import build_context, partial_ratio, verify_evidence
-from slrresearch.rag.retrieval import RetrievalConfig, configured_retrieve, embedding_retrieve
+from slrresearch.rag.retrieval import RetrievalConfig, chunk_sentence_groups, configured_retrieve, embedding_retrieve
 from slrresearch.rag.sentence_extractor import split_sentences
 from slrresearch.synthesis.planning_models import EvidenceItem
 
@@ -208,6 +208,22 @@ def document_chunks(doc, chunk_size: int = EVIDENCE_CHUNK_SIZE, chunk_overlap: i
     pages = prepare_pages_for_evidence(doc.pages)
     # Fenêtres de phrases entières (rag/chunking.py) : plus aucune phrase coupée entre deux chunks.
     return chunk_sentences(doc.paper_id, pages, max_chars=chunk_size, overlap_chars=chunk_overlap)
+
+
+def prewarm_dense_cache(embeddings, retrieval: RetrievalConfig | None, paper_id: str, pages: list[str],
+                        chunk_size: int = EVIDENCE_CHUNK_SIZE, chunk_overlap: int = EVIDENCE_CHUNK_OVERLAP) -> int:
+    """Encode à l'avance les phrases d'un texte intégral (cache de vecteurs), exactement comme la recherche dense
+    le fera dans `evidence_stage`. Appelé pendant les téléchargements de l'étape documents (réseau : CPU libre) ;
+    les preuves trouvent ensuite les vecteurs en cache. Sans effet sur les résultats (cache indexé par le texte).
+    Renvoie le nombre de phrases encodées (0 sans modèle dense ou sans recherche hybride au niveau phrase)."""
+    config = retrieval or RetrievalConfig()
+    if not pages or not (getattr(embeddings, "dense", False) and config.hybrid and config.dense_sentence_level):
+        return 0
+    doc = SourceDocument(paper_id=paper_id, title="", pages=pages)
+    texts = [s for group in chunk_sentence_groups(document_chunks(doc, chunk_size, chunk_overlap)) for s in group]
+    if texts:
+        embeddings.embed_documents(texts)
+    return len(texts)
 
 
 MAX_EVIDENCE_PER_PAIR = 2  # live : jusqu'à 2 phrases par couple (RQ, étude), choisies en UN appel LLM

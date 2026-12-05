@@ -35,6 +35,7 @@ python scripts/compare_query_planning.py --live  # before/after query comparison
 python scripts/evaluate_rag.py --label "..."  # RAG benchmark (no LLM/network) → data/rag_benchmark/history.jsonl + docs/RAG_METRIQUES.md
 python scripts/compare_picoc_screening.py --replay data/picoc_screening/20261201-pdm  # screening sans/avec PICOC, 0 appel (--live : 2×N appels Groq, ask first)
 python scripts/replay_rag.py <run_dir> <out.json>  # real RAG-only replay on a live run (~1 Groq call per (RQ, paper)); ask first
+python scripts/profile_rag.py <run_dir> [--cold] [--prewarm]  # RAG timing per component, LLM from disk cache only (0 Groq call)
 ```
 
 `pytest.ini` sets `pythonpath = .` and `testpaths = tests`. There is no linter/formatter configured.
@@ -100,12 +101,15 @@ from it, and monkeypatch names such as `build_query_plan` there).
   `requirements-dense.txt`) with an SQLite vector cache (`core/vector_cache.py`, `.cache/embeddings/`); without
   the model it falls back to the in-memory hashing embeddings (lexical). No vector DB on purpose (per-document
   exact search). Cross-encoder reranker `core/reranker.py`, on by default in live on the top 5 candidates only
-  (`LIVE_RERANK_POOL`; `--no-rerank` disables it; ~2 s CPU per scored pair). Live chunks are 2 000 characters (`LIVE_CHUNK_SIZE`). Every evidence quote is verified verbatim against its source before acceptance
+  (`LIVE_RERANK_POOL`; `--no-rerank` disables it; ~1.25 s CPU per scored pair; skipped for a single candidate). Live chunks are 2 000 characters (`LIVE_CHUNK_SIZE`). Every evidence quote is verified verbatim against its source before acceptance
   (`grounded_extractor`), so correctness does not depend on retrieval quality.
 - LLM screening runs in parallel (`screening_stage(..., max_workers=4)`); human arbitration stays sequential.
   Evidence pairs of the same RQ run in parallel too (`evidence_workers`, live 4), assembled in document order so
   ids/traces equal the sequential run; RQs stay sequential (cross-RQ duplicate rule). Dense models and the
-  reranker serialise inference behind a lock.
+  reranker share ONE inference lock (`core/embeddings.INFERENCE_LOCK`, all logical cores): concurrent models
+  fought for the CPU. Texts missing from the vector cache are computed once per call. The documents stage
+  pre-encodes each downloaded full text in the background (`prewarm_dense_cache`). Measured with
+  `scripts/profile_rag.py`: evidence stage 340 s → 143 s cold, identical evidence (`docs/AMELIORATION_RAG.md`).
 - Global LLM budget (`core/budget.CallBudget`, `--max-llm-calls`): shared by all `JsonFallbackModel`s, cache hits
   are free; `BudgetExceeded` is never retried and is absorbed by the failure isolation of each stage.
 - Feedback to search (`pipeline/stages/feedback.py`, `feedback_rounds`, live 2, `--no-feedback`): fewer than 3

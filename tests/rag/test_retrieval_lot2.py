@@ -131,3 +131,78 @@ def test_reranker_ne_note_jamais_plus_que_son_pool():
     result = configured_retrieve(many, ["maintenance cost"], 40, embeddings=None,
                                  config=RetrievalConfig(reranker=reranker, rerank_pool=5))
     assert seen == [5] and len(result) == 40
+
+
+# ---------------------------------------------------------------------------
+# Temps d'exécution du RAG : optimisations sans effet sur les résultats
+# ---------------------------------------------------------------------------
+
+
+def test_phrase_repetee_encodee_une_seule_fois(tmp_path):
+    """Les chunks se chevauchent : une même phrase revient dans un appel ; elle n'est encodée qu'une fois."""
+    encoder = FakeEncoder()
+    embeddings = DenseEmbeddings("fake", cache=VectorCache(tmp_path, "fake"), model=encoder)
+    vectors = embeddings.embed_documents(["cost of repair", "sunny weather", "cost of repair"])
+    assert encoder.encoded == ["cost of repair", "sunny weather"] and vectors[0] == vectors[2]
+
+
+def test_paire_repetee_notee_une_seule_fois():
+    class FakeCross:
+        def __init__(self):
+            self.pairs = []
+
+        def predict(self, pairs, **_):
+            self.pairs += pairs
+            return [float(len(text)) for _, text in pairs]
+
+    model = FakeCross()
+    assert CrossEncoderReranker("fake", model=model)("q", ["ab", "ab", "abcd"]) == [2.0, 2.0, 4.0]
+    assert len(model.pairs) == 2
+
+
+def test_pas_de_reranking_pour_un_seul_candidat():
+    """Résumé seul (1 chunk) : rien à reclasser, le résultat est celui sans reranker."""
+    calls = []
+
+    def reranker(query, texts):
+        calls.append(texts)
+        return [0.0] * len(texts)
+
+    one = [CHUNKS[1]]
+    with_rr = configured_retrieve(one, ["chatbot MTTR"], 3, embeddings=None, config=RetrievalConfig(reranker=reranker))
+    without = configured_retrieve(one, ["chatbot MTTR"], 3, embeddings=None, config=RetrievalConfig())
+    assert with_rr == without and calls == []
+
+
+def test_prechauffage_remplit_le_cache_utilise_par_les_preuves(tmp_path):
+    """Les phrases encodées pendant les téléchargements sont exactement celles que la recherche dense demande."""
+    from slrresearch.pipeline.stages.evidence import document_chunks, evidence_tools, prewarm_dense_cache
+    from slrresearch.rag.rag_artifacts import SourceDocument
+
+    pages = ["The chatbot reduced MTTR by 25% compared with the control group. Maintenance costs fell by 8.6%. "
+             "The weather in Vienna was mild during the study period."]
+    encoder = FakeEncoder()
+    embeddings = DenseEmbeddings("fake", cache=VectorCache(tmp_path, "fake"), model=encoder)
+    config = RetrievalConfig(hybrid=True)
+    assert prewarm_dense_cache(embeddings, config, "P", pages) > 0
+    warmed = len(encoder.encoded)
+    chunks = document_chunks(SourceDocument(paper_id="P", title="t", pages=pages))
+    evidence_tools(embeddings, retrieval=config)["lexical"](chunks, "repair time", 2)
+    assert encoder.encoded[warmed:] == ["repair time"]  # seule la requête reste à encoder
+    assert prewarm_dense_cache(embeddings, RetrievalConfig(), "P", pages) == 0  # sans hybride : rien
+
+
+def test_documents_prechauffe_chaque_texte_obtenu(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from slrresearch.pipeline import slr_pipeline
+
+    seen = []
+    monkeypatch.setattr(slr_pipeline, "prewarm_dense_cache", lambda emb, ret, pid, pages, *a: seen.append(pid) or 1)
+    fetcher = lambda paper: ["text"] if paper.id == "A" else None  # noqa: E731
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        wrapped = slr_pipeline.prewarming_fetcher(fetcher, SimpleNamespace(embeddings=None, retrieval=None,
+                                                                            chunk_size=10, chunk_overlap=0), pool)
+        assert wrapped(SimpleNamespace(id="A")) == ["text"] and wrapped(SimpleNamespace(id="B")) is None
+    assert seen == ["A"]

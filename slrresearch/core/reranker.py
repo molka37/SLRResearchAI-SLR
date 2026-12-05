@@ -12,7 +12,7 @@ import sys
 
 import threading
 
-from slrresearch.core.embeddings import load_sentence_model
+from slrresearch.core.embeddings import INFERENCE_LOCK, load_sentence_model, unique_missing
 
 DEFAULT_RERANKER_MODEL = "BAAI/bge-reranker-v2-m3"
 
@@ -25,7 +25,7 @@ class CrossEncoderReranker:
         self.batch_size = batch_size
         self.max_length = max_length
         self._model = model
-        self._lock = threading.Lock()  # preuves en parallèle : un seul chargement, inférence sérialisée
+        self._lock = threading.Lock()  # preuves en parallèle : un seul chargement (inférence : INFERENCE_LOCK)
 
     @property
     def model(self):
@@ -42,7 +42,7 @@ class CrossEncoderReranker:
         keys = [f"{self.model_name}\x1f{query}\x1f{t}" for t in texts]
         keys = [self.cache.key(k) for k in keys] if self.cache else keys
         found = {k: v[0] for k, v in self.cache.get_many(keys).items()} if self.cache else {}
-        missing = [i for i, key in enumerate(keys) if key not in found]
+        missing = unique_missing(keys, found)
         if missing:
             try:  # logit brut (sans sigmoïde) : mieux étalé pour départager les candidats
                 import torch
@@ -50,7 +50,7 @@ class CrossEncoderReranker:
             except ImportError:
                 options = {}
             model = self.model
-            with self._lock:
+            with INFERENCE_LOCK:
                 scores = model.predict([(query, texts[i]) for i in missing], batch_size=self.batch_size,
                                        show_progress_bar=False, **options)
             fresh = {keys[i]: float(score) for i, score in zip(missing, scores)}

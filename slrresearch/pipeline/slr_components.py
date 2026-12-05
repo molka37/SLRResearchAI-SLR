@@ -123,7 +123,7 @@ def build_offline_components(artifact_dir: Path) -> SLRComponents:
 
 # Lot 2 (mesuré dans docs/RAG_METRIQUES.md) : hybride BM25 + dense, MMR, poids de section adouci,
 # mémoire de 6 chunks, chunks de 2 000 caractères, reranking bge-reranker-v2-m3 sur les 5 meilleurs candidats
-# (sondes 0,9 → 1,0 ; ~2 s de CPU par paire notée, ~100 s pour 18 couples (RQ, étude) ; --no-rerank le coupe).
+# (sondes 0,9 → 1,0 ; ~1,25 s de CPU par paire notée avec tous les cœurs, 05/12/2026 ; --no-rerank le coupe).
 LIVE_SECTION_STRENGTH = 0.25
 LIVE_EVIDENCE_MEMORY = 6
 LIVE_MMR_LAMBDA = 0.7

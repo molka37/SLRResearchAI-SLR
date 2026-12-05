@@ -75,7 +75,40 @@ def load_sentence_model(model_name: str, *, cross_encoder: bool = False, allow_d
 
     allow_download = allow_download or os.getenv("SLR_ALLOW_MODEL_DOWNLOAD") == "1"
     cls = CrossEncoder if cross_encoder else SentenceTransformer
-    return cls(model_name, device="cpu", local_files_only=not allow_download)
+    model = cls(model_name, device="cpu", local_files_only=not allow_download)
+    use_all_cores()
+    return model
+
+
+# Un SEUL verrou d'inférence pour tous les modèles locaux (encodeur dense ET cross-encoder). Avec un verrou
+# par modèle, les deux tournaient en même temps (preuves en parallèle) et se disputaient les cœurs : sur le
+# run live du 05/12/2026, 340 s à froid contre ~290 s estimées en séquentiel. Chaque inférence prend
+# désormais tout le CPU, l'une après l'autre (`scripts/profile_rag.py`, docs/AMELIORATION_RAG.md).
+INFERENCE_LOCK = threading.Lock()
+
+
+def use_all_cores() -> None:
+    """PyTorch n'utilise par défaut que les cœurs physiques (4 sur 8 ici) ; les threads logiques font gagner
+    ~1,4× au reranker et ~1,25× à l'encodeur, pour des sorties identiques à 1e-6 près (`SLR_TORCH_THREADS`)."""
+    import os
+
+    try:
+        import torch
+    except ImportError:
+        return
+    wanted = int(os.getenv("SLR_TORCH_THREADS") or os.cpu_count() or 1)
+    if torch.get_num_threads() != wanted:
+        torch.set_num_threads(wanted)
+
+
+def unique_missing(keys: list[str], found: dict) -> list[int]:
+    """Indices des clés absentes du cache, chacune UNE fois : les chunks se chevauchent, une même phrase
+    revient dans deux chunks voisins (1 594 phrases à encoder pour 1 404 distinctes sur le run du 05/12)."""
+    first: dict[str, int] = {}
+    for i, key in enumerate(keys):
+        if key not in found:
+            first.setdefault(key, i)
+    return list(first.values())
 
 
 class DenseEmbeddings:
@@ -93,7 +126,7 @@ class DenseEmbeddings:
         self.cache = cache
         self.batch_size = batch_size
         self._model = model
-        self._lock = threading.Lock()  # preuves en parallèle : un seul chargement, inférence sérialisée
+        self._lock = threading.Lock()  # preuves en parallèle : un seul chargement (inférence : INFERENCE_LOCK)
 
     @property
     def model(self):
@@ -106,10 +139,10 @@ class DenseEmbeddings:
         keys = [f"{self.model_name}\x1f{t}" for t in texts]
         keys = [self.cache.key(k) for k in keys] if self.cache else keys
         found = self.cache.get_many(keys) if self.cache else {}
-        missing = [i for i, key in enumerate(keys) if key not in found]
+        missing = unique_missing(keys, found)
         if missing:
             model = self.model
-            with self._lock:
+            with INFERENCE_LOCK:
                 vectors = model.encode([texts[i] for i in missing], batch_size=self.batch_size,
                                        normalize_embeddings=True, show_progress_bar=False)
             fresh = {keys[i]: [float(x) for x in vector] for i, vector in zip(missing, vectors)}
