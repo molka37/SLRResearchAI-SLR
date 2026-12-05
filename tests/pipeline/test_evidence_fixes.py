@@ -167,13 +167,53 @@ B = "Workload was reduced by 60 percent for the human reviewers during the scree
 def test_plusieurs_preuves_par_couple_et_phrase_reutilisee_ecartee_si_une_autre_existe():
     rqs = [SimpleNamespace(identifier="RQ1", question="How accurate is screening?"),
            SimpleNamespace(identifier="RQ2", question="What about workload?")]
-    out = evidence_stage([_doc(f"{A} {B}")], rqs, embeddings=HashingEmbeddings(), extractor=_multi([A, B]),
+    calls = []
+
+    def extract(question, context):
+        calls.append(question)
+        return _multi([A, B])(question, context)
+
+    out = evidence_stage([_doc(f"{A} {B}")], rqs, embeddings=HashingEmbeddings(), extractor=extract,
                          max_evidence_per_pair=2)
     rq1 = [e.text for e in out.items if e.rq_id == "RQ1"]
     rq2 = [e.text for e in out.items if e.rq_id == "RQ2"]
-    # RQ2 n'a que des phrases déjà retenues pour RQ1 : une seule est gardée, l'autre est un doublon.
+    # RQ2 n'a que des phrases déjà retenues pour RQ1 et le document n'a pas d'autre phrase : pas de rappel
+    # inutile au modèle, une seule phrase partagée est gardée, l'autre est un doublon.
     assert rq1 == [A, B] and rq2 == [A]
     assert [r["status"] for r in out.rejected] == ["duplicate"]
+    assert len(calls) == 2
+
+
+C = "Precision of the GPT-4 screener stayed low at 0.12 on the validation set of records."
+
+
+def test_phrase_deja_retenue_masquee_et_autre_phrase_redemandee():
+    rqs = [SimpleNamespace(identifier="RQ1", question="q1"), SimpleNamespace(identifier="RQ2", question="q2")]
+    contexts = []
+    answers = iter([[A], [A], [C]])  # RQ1 ; RQ2 repropose A ; rappel sans A → C
+
+    def extract(question, context):
+        contexts.append(context)
+        return _multi(next(answers))(question, context)
+
+    out = evidence_stage([_doc(f"{A} {B} {C}")], rqs, embeddings=HashingEmbeddings(), extractor=extract)
+    assert [(e.rq_id, e.text) for e in out.items] == [("RQ1", A), ("RQ2", C)]
+    assert "0.97" not in contexts[2]  # la phrase A n'est plus montrée au modèle lors du rappel
+    assert [r["status"] for r in out.rejected] == ["duplicate"]
+    assert "une autre phrase a été retenue" in out.rejected[0]["reason"]
+
+
+def test_rappel_sans_autre_phrase_garde_une_phrase_partagee_en_dernier_recours():
+    rqs = [SimpleNamespace(identifier="RQ1", question="q1"), SimpleNamespace(identifier="RQ2", question="q2")]
+    answers = iter([[A], [A], [A]])  # le modèle insiste : un seul rappel, puis repli sur la phrase partagée
+
+    def extract(question, context):
+        return _multi(next(answers))(question, context)
+
+    out = evidence_stage([_doc(f"{A} {B} {C}")], rqs, embeddings=HashingEmbeddings(), extractor=extract)
+    assert [(e.rq_id, e.text) for e in out.items] == [("RQ1", A), ("RQ2", A)]
+    assert out.rejected == []  # ni doublon ni abstention comptés pour le rappel : le couple a sa preuve
+    assert next(answers, None) is None  # exactement 3 appels : pas de boucle
 
 
 def test_phrase_partagee_gardee_quand_c_est_la_seule_preuve_sinon_doublon_ecarte():

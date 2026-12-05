@@ -226,7 +226,7 @@ def _rejection(rq_id: str, paper_id: str, status: str, reason: str, chunk_id: st
 def extract_pair_evidence(
     rq_id: str, paper_id: str, question: str, selected_chunks: list[dict], extractor, *,
     min_quote_words: int = MIN_QUOTE_WORDS, max_evidence: int = 1, used_quotes: dict[str, str] | None = None,
-    hidden_quotes: set[str] | None = None, review_policy=None,
+    hidden_quotes: set[str] | None = None, review_policy=None, _retry: bool = False,
 ) -> tuple[list, list[dict]]:
     """Extraction + vérification pour un couple (RQ, étude) → (preuves vérifiées, propositions écartées).
 
@@ -234,8 +234,10 @@ def extract_pair_evidence(
       demandée par le contrôle qualité : on cherche une AUTRE phrase). La vérification, elle, se fait
       toujours sur les chunks d'origine.
     - `used_quotes` : phrases déjà retenues pour une autre RQ. Si le couple a d'autres preuves vérifiées,
-      la phrase réutilisée est écartée (statut `duplicate`) ; sinon UNE phrase partagée est gardée :
-      une même phrase peut répondre à deux RQ.
+      la phrase réutilisée est écartée (statut `duplicate`). S'il n'a QUE de telles phrases, elles sont
+      masquées et le modèle est rappelé UNE fois pour une autre phrase (les runs live gardaient sinon la
+      phrase de méthode d'un résumé pour deux RQ). Si le rappel ne trouve rien, UNE phrase partagée est
+      gardée en dernier recours : une même phrase peut répondre à deux RQ.
     - Citation presque exacte (`human_review`) : la phrase EXACTE la plus proche de la source est retrouvée.
       `review_policy` (humain dans la boucle) peut la trancher sans redemander (décision humaine mémorisée,
       ou RAG fiable sur ce type de cas) ; sinon le cas part dans la file de validation humaine.
@@ -281,13 +283,29 @@ def extract_pair_evidence(
             verified_list.append(verified)
     used = used_quotes or {}
     fresh = [v for v in verified_list if used.get(match_key(v.supporting_quote), rq_id) == rq_id]
-    kept = fresh[:max_evidence] if fresh else verified_list[:1]  # une seule phrase partagée, au plus
-    for v in verified_list:
-        if v not in kept and v not in fresh:
-            refused.append(_rejection(rq_id, paper_id, "duplicate",
-                                      f"Phrase déjà retenue pour {used[match_key(v.supporting_quote)]} ; une autre preuve est disponible.",
-                                      v.chunk_id, v.supporting_quote))
-    return kept, refused
+    reused = [v for v in verified_list if v not in fresh]
+    if reused and not fresh and not _retry:
+        # Seules des phrases déjà retenues pour une autre RQ : on les masque et on redemande UNE fois une autre
+        # phrase (souvent un résumé seul, où le modèle reproposait la phrase de méthode pour chaque RQ).
+        hidden = set(hidden_quotes or set()) | {match_key(v.supporting_quote) for v in reused}
+        if _has_other_sentences(selected_chunks, hidden):  # sinon rien d'autre à montrer : pas d'appel inutile
+            kept, refused_retry = extract_pair_evidence(
+                rq_id, paper_id, question, selected_chunks, extractor, min_quote_words=min_quote_words,
+                max_evidence=max_evidence, used_quotes=used_quotes, hidden_quotes=hidden, review_policy=review_policy,
+                _retry=True)
+            if kept:
+                return kept, refused + _duplicates(rq_id, paper_id, reused, used, "une autre phrase a été retenue") + refused_retry
+            # Le rappel n'a rien trouvé : ni abstention ni doublon à compter pour lui, la phrase partagée sert de preuve.
+            refused += [r for r in refused_retry if r["status"] not in ("no_evidence", "duplicate")]
+        # Repli : une même phrase peut répondre à deux RQ ; UNE seule est gardée en dernier recours.
+        return reused[:1], refused + _duplicates(rq_id, paper_id, reused[1:], used, "une seule phrase partagée est gardée")
+    kept = fresh[:max_evidence]
+    return kept, refused + _duplicates(rq_id, paper_id, reused, used, "une autre preuve est disponible")
+
+
+def _duplicates(rq_id: str, paper_id: str, reused: list, used: dict[str, str], found: str) -> list[dict]:
+    return [_rejection(rq_id, paper_id, "duplicate", f"Phrase déjà retenue pour {used[match_key(v.supporting_quote)]} ; {found}.",
+                       v.chunk_id, v.supporting_quote) for v in reused]
 
 
 def closest_sentence(quote: str, chunks: list[dict], chunk_id: str = "") -> tuple[str, float]:
@@ -301,6 +319,10 @@ def closest_sentence(quote: str, chunks: list[dict], chunk_id: str = "") -> tupl
             if ratio > score:
                 best, score = sentence, ratio
     return best, score
+
+
+def _has_other_sentences(chunks: list[dict], hidden: set[str]) -> bool:
+    return any(not any(h and h in match_key(s) for h in hidden) for c in chunks for s in split_sentences(c["text"]))
 
 
 def _without_sentences(chunks: list[dict], hidden: set[str]) -> list[dict]:
